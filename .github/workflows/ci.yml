@@ -41,7 +41,7 @@ jobs:
         run: |
           npm pack rojo@${ROJO_VERSION}
           tar -xzf rojo-${ROJO_VERSION}.tgz -C /tmp
-          install -m 0755 /tmp/package/rojo /usr/local/bin/rojo
+          install -m 0755 /tmp/package/bin/linux/rojo /usr/local/bin/rojo
           rm -f rojo-${ROJO_VERSION}.tgz
           rojo --version
       - name: Install Luau (needed by verify_place.py)
