@@ -15,6 +15,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local DataStoreService = game:GetService("DataStoreService")
 
 local shared = ReplicatedStorage:WaitForChild("CartGame")
 local CartConfig = require(shared:WaitForChild("CartConfig"))
@@ -24,6 +25,192 @@ local ArenaBuilder = require(script.Parent:WaitForChild("ArenaBuilder"))
 
 local RESET_Y = -80
 local AU = CartConfig.Authority
+
+-- ── Meta: best score + chosen theme, persisted per player (v0.7) ────────────
+local cartsFolderRef = nil
+local metaRemote = Instance.new("RemoteEvent")
+metaRemote.Name = "CartMeta"
+metaRemote.Parent = ReplicatedStorage
+
+local metaStore = nil
+pcall(function()
+	metaStore = DataStoreService:GetDataStore("CartGameMeta_v1")
+end)
+
+local bestByPlayer: { [Player]: number } = {}
+local pointsByPlayer: { [Player]: number } = {}
+local themeByPlayer: { [Player]: string } = {}
+local lastSaveAt: { [Player]: number } = {}
+local ALLOWED_THEMES = { Classic = true, Rusty = true, Neon = true, MallCop = true }
+
+local function cartOf(player: Player)
+	return cartsFolderRef and cartsFolderRef:FindFirstChild("Cart_" .. tostring(player.UserId))
+end
+
+local function applyThemeToCart(cart, themeName)
+	local palettes = CartConfig.Rig.Themes or {}
+	local classic = palettes.Classic
+	local target = palettes[themeName]
+	if not classic or not target then
+		return false
+	end
+	for _, d in ipairs(cart:GetDescendants()) do
+		if d:IsA("BasePart") then
+			for key, classicColor in pairs(classic) do
+				if d.Color == classicColor and target[key] then
+					d.Color = target[key]
+					break
+				end
+			end
+		end
+	end
+	cart:SetAttribute("Theme", themeName)
+	return true
+end
+
+local function ensureLeaderstats(player: Player)
+	local existing = player:FindFirstChild("leaderstats")
+	if existing then
+		return existing
+	end
+	local folder = Instance.new("Folder")
+	folder.Name = "leaderstats"
+	local points = Instance.new("IntValue")
+	points.Name = "Points"
+	points.Value = pointsByPlayer[player] or 0
+	points.Parent = folder
+	local best = Instance.new("IntValue")
+	best.Name = "Best"
+	best.Value = bestByPlayer[player] or 0
+	best.Parent = folder
+	folder.Parent = player
+	return folder
+end
+
+local function saveMeta(player: Player, force: boolean)
+	if not metaStore then
+		return
+	end
+	local now = os.clock()
+	if not force and now - (lastSaveAt[player] or -99) < 10 then
+		return
+	end
+	lastSaveAt[player] = now
+	local key = "u_" .. tostring(player.UserId)
+	local data = { best = bestByPlayer[player] or 0, theme = themeByPlayer[player] }
+	if force then
+		pcall(function()
+			metaStore:SetAsync(key, data)
+		end)
+	else
+		task.spawn(function()
+			pcall(function()
+				metaStore:SetAsync(key, data)
+			end)
+		end)
+	end
+end
+
+local function loadMeta(player: Player)
+	ensureLeaderstats(player)
+	if not metaStore then
+		return
+	end
+	task.spawn(function()
+		local ok, data = pcall(function()
+			return metaStore:GetAsync("u_" .. tostring(player.UserId))
+		end)
+		if not ok or type(data) ~= "table" or not player.Parent then
+			return
+		end
+		if type(data.best) == "number" and data.best > 0 then
+			bestByPlayer[player] = math.floor(data.best)
+			player:SetAttribute("BestScore", bestByPlayer[player])
+			local ls = ensureLeaderstats(player)
+			local bestVal = ls:FindFirstChild("Best")
+			if bestVal then
+				bestVal.Value = bestByPlayer[player]
+			end
+		end
+		if type(data.theme) == "string" and ALLOWED_THEMES[data.theme] then
+			themeByPlayer[player] = data.theme
+			local cart = cartOf(player)
+			if cart then
+				applyThemeToCart(cart, data.theme)
+			end
+		end
+	end)
+end
+
+metaRemote.OnServerEvent:Connect(function(player, payload)
+	if type(payload) ~= "table" then
+		return
+	end
+	if payload.kind == "score" then
+		local score = math.clamp(math.floor(tonumber(payload.score) or 0), 0, 10000000)
+		local best = math.clamp(math.floor(tonumber(payload.best) or 0), 0, 10000000)
+		local curBest = bestByPlayer[player] or 0
+		if best > curBest and best <= curBest + 100000 then
+			bestByPlayer[player] = best
+			player:SetAttribute("BestScore", best)
+			local ls = ensureLeaderstats(player)
+			local bestVal = ls:FindFirstChild("Best")
+			if bestVal then
+				bestVal.Value = best
+			end
+		end
+		local curPoints = pointsByPlayer[player] or 0
+		if score > curPoints and score <= curPoints + 100000 then
+			pointsByPlayer[player] = score
+			local ls = ensureLeaderstats(player)
+			local ptsVal = ls:FindFirstChild("Points")
+			if ptsVal then
+				ptsVal.Value = score
+			end
+		end
+		saveMeta(player, false)
+	elseif payload.kind == "theme" then
+		local themeName = payload.theme
+		if type(themeName) == "string" and ALLOWED_THEMES[themeName] then
+			themeByPlayer[player] = themeName
+			local cart = cartOf(player)
+			if cart then
+				applyThemeToCart(cart, themeName)
+			end
+			saveMeta(player, true)
+		end
+	end
+end)
+
+-- replicated cart audio beds (other players hear your cart; the owner's
+-- CartAudio adopts these instances instead of creating local ones)
+local function createCartAudio(cart: Model)
+	local chassis = cart.PrimaryPart
+	if not chassis then
+		return
+	end
+	local A = CartConfig.Audio
+	local beds = {
+		{ "Roll", A.Roll, true }, { "Drift", A.Drift, true },
+		{ "Boost", A.Boost, true }, { "Wind", A.Wind, true },
+		{ "Impact", A.Impact, false }, { "Bell", A.Bell, false },
+	}
+	for _, entry in ipairs(beds) do
+		local name, cfg, looped = entry[1], entry[2], entry[3]
+		if cfg and cfg.Id and cfg.Id ~= "" and not chassis:FindFirstChild(name) then
+			local snd = Instance.new("Sound")
+			snd.Name = name
+			snd.SoundId = cfg.Id
+			snd.Volume = 0
+			snd.Looped = looped and true or false
+			snd.RollOffMode = Enum.RollOffMode.InverseTapered
+			snd.RollOffMinDistance = 14
+			snd.RollOffMaxDistance = 170
+			snd:SetAttribute("ReplicatedAudio", true)
+			snd.Parent = chassis
+		end
+	end
+end
 
 -- Per-cart server state (module scope so resetCart / PlayerRemoving can clean up).
 local lastPos: { [Model]: Vector3 } = {}
@@ -82,6 +269,73 @@ if not padsFolder then
 end
 
 local cartsFolder = ensure(workspace, "Carts", "Folder")
+cartsFolderRef = cartsFolder
+
+-- ── Traffic cones: knockable slalom props (v0.7) ─────────────────────────────
+-- Server-owned dynamic models on the spawn-to-ramps line. CartDrive detects
+-- cone hits via Chassis.Touched and scores them; cones that get punted too
+-- far or knocked flat are quietly reset upright here.
+do
+	local conesFolder = ensure(workspace, "TrafficCones", "Folder")
+	local coneHomes: { [Model]: CFrame } = {}
+	local function makeCone(home: CFrame): Model
+		local model = Instance.new("Model")
+		model.Name = "TrafficCone"
+		model:SetAttribute("Cone", true)
+		local orange = Color3.fromRGB(232, 110, 40)
+		local white = Color3.fromRGB(240, 242, 245)
+		local function conePart(name, size, yOff, color)
+			local partInst = Instance.new("Part")
+			partInst.Name = name
+			partInst.Size = size
+			partInst.CFrame = home * CFrame.new(0, yOff, 0)
+			partInst.Color = color
+			partInst.Material = Enum.Material.SmoothPlastic
+			partInst.Anchored = false
+			partInst.CanCollide = true
+			partInst.Parent = model
+			return partInst
+		end
+		local base = conePart("ConeBase", Vector3.new(1.6, 0.3, 1.6), 0.15, orange)
+		model.PrimaryPart = base
+		for _, entry in ipairs({
+			{ "ConeMid", Vector3.new(1.05, 1.0, 1.05), 0.8, orange },
+			{ "ConeBand", Vector3.new(1.18, 0.28, 1.18), 0.82, white },
+			{ "ConeTop", Vector3.new(0.55, 0.7, 0.55), 1.55, orange },
+		}) do
+			local partInst = conePart(entry[1], entry[2], entry[3], entry[4])
+			local w = Instance.new("WeldConstraint")
+			w.Part0 = base
+			w.Part1 = partInst
+			w.Parent = partInst
+		end
+		model.Parent = conesFolder
+		coneHomes[model] = home
+		return model
+	end
+	for _, xz in ipairs({
+		{ -36, 36 }, { -24, 32 }, { -12, 36 }, { 0, 32 }, { 12, 36 }, { 24, 32 },
+	}) do
+		makeCone(CFrame.new(xz[1], 0, xz[2]))
+	end
+	task.spawn(function()
+		while true do
+			task.wait(4)
+			for model, home in pairs(coneHomes) do
+				local primary = model.PrimaryPart
+				if primary and model.Parent then
+					local tipped = primary.CFrame.UpVector.Y < 0.4
+					local tooFar = (primary.Position - home.Position).Magnitude > 30
+					if tipped or tooFar then
+						primary.AssemblyLinearVelocity = Vector3.zero
+						primary.AssemblyAngularVelocity = Vector3.zero
+						model:PivotTo(home)
+					end
+				end
+			end
+		end
+	end)
+end
 
 -- Player spawn: place one if the place doesn't already have one.
 local hasSpawn = false
@@ -196,6 +450,9 @@ end
 -- Classic for everyone. Turn CartConfig.Rig.ThemePerPlayer on if you ever want
 -- a server where each player gets a different palette.
 local function themeFor(player: Player): string
+	if themeByPlayer[player] then
+		return themeByPlayer[player]
+	end
 	local rigCfg = CartConfig.Rig
 	if not rigCfg.ThemePerPlayer then
 		return rigCfg.DefaultTheme or "Classic"
@@ -223,6 +480,7 @@ local function spawnCartFor(player: Player): Model
 	-- First mountable upgrade. Geometry is replicated to everyone; the force it
 	-- produces is applied by that player's own client.
 	CartUpgrades.installAll(model)
+	createCartAudio(model)
 
 	giveNetworkOwnership(model, player)
 	return model
@@ -254,7 +512,9 @@ local function placeCharacterAtCart(player: Player, character: Model, cart: Mode
 end
 
 local function onPlayerAdded(player: Player)
+	ensureLeaderstats(player)
 	spawnCartFor(player)
+	loadMeta(player)
 	player.CharacterAdded:Connect(function(character)
 		task.wait(0.6) -- let the client load before it glues itself to the cart
 		local cart = cartsFolder:FindFirstChild(cartNameFor(player))
@@ -274,6 +534,11 @@ for _, player in ipairs(Players:GetPlayers()) do
 end
 
 Players.PlayerRemoving:Connect(function(player)
+	saveMeta(player, true)
+	bestByPlayer[player] = nil
+	pointsByPlayer[player] = nil
+	themeByPlayer[player] = nil
+	lastSaveAt[player] = nil
 	allocatedSlots[player] = nil
 	local cart = cartsFolder:FindFirstChild(cartNameFor(player))
 	if cart then
@@ -371,6 +636,12 @@ if AU.Enabled then
 		end
 	end)
 end
+
+game:BindToClose(function()
+	for _, plr in ipairs(Players:GetPlayers()) do
+		saveMeta(plr, true)
+	end
+end)
 
 print(string.format("[CartServer] v%s ready - %d pad(s), arena %s, authority %s",
 	CartConfig.Version, #padCFrames(),

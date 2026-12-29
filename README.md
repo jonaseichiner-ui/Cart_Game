@@ -6,7 +6,7 @@ A Roblox place, built from source, no plugins and no uploaded assets. One rigid-
 a pusher who goes wherever it goes, white smoke, a real loop-the-loop, four paint jobs,
 two upgrades and a server that watches for cheats. It runs on a PC, a gamepad and a phone.
 
-`v0.6.4` · `Roblox` · `R15 / R6 / Rthro` · `MIT` · play with **zero setup**, edit with Python 3 + Rojo
+`v0.7.0` · `Roblox` · `R15 / R6 / Rthro` · `MIT` · play with **zero setup**, edit with Python 3 + Rojo
 
 ---
 
@@ -55,6 +55,9 @@ cart**, not the character. Your body is carried by the coupling.
 | Afterburner | `E` | Y | BOOST |
 | Reset cart | `R` | — | RESET |
 | Mute audio | `M` | — | — |
+| Bell | `H` | — | — |
+| Cycle cart theme | `G` | — | — |
+| Toggle camera shake | `T` | — | — |
 | Tuning HUD | `F3` | — | — |
 
 The touch UI only builds itself on touch devices, and every touch button also answers
@@ -176,14 +179,18 @@ than **1.7 studs** off the handle, against a watchdog that only fires at 14. `do
 
 ## The level
 
-**One 1024×1024 baseplate, two ramps and one loop** — nothing else (the kicker, four bumps, three banked sweepers and the drift slalom
-are gone):
+**One walled 400×400 playfield on a 1024×1024 baseplate, two ramps with landing
+slopes and one loop** (the kicker, four bumps, three banked sweepers and the
+slalom posts from the old test arena are still gone):
 
 | | |
 |---|---|
 | **Big ramp** | 26 wide, 52 long, 22° — the send |
 | **Small ramp** | 15 wide, 28 long, 15° — right next to it, same takeoff line |
 | **The loop** | a real 16-stud loop-the-loop: 48 slabs, inner radius 8, 15 wide, with the exit drifting 12 studs sideways so you don't drive back into your own entry |
+| **Landings** | downslope landing ramps behind both takeoff ramps |
+| **Playfield** | perimeter walls at ±200, a storefront with a CART sign, parking lines, lamps, trees, six knockable traffic cones |
+| **Zones** | two BoostPads on the loop run-up, an OilSlick (grip ×0.35), Gravel/Mud patches, and a DeliveryPad by the storefront |
 
 The loop is built so its **inner surface is exactly at ground level** at the entry — no
 lip to slam into. You need genuine speed for it (~80+ studs/s: a long run from the pads,
@@ -258,23 +265,27 @@ only) and the Rojo Studio plugin.
 
 ## Deliberately not done yet
 
-- **Real audio assets.** The five sounds are stock `rbxasset://` placeholders chosen to be in
-  the right pitch family. They play, they mix, they're mute-able — they're just not *good* yet.
-  Drop in five uploaded IDs and you're done.
-- **Custom animation IDs** for push/hang/turn. v0.6 plays the character's *own* `run` and
-  `fall` animations (read out of its `Animate` script) and adds the lean/roll procedurally,
-  so it needs no uploads — but hand-made push and dangle clips would still look better. The
-  slots are already there: `CartConfig.Coupling.Animations`.
-- **The loop is untested in Studio.** The maths says it works (inner surface flush with the
-  ground, ~16 studs tall, downforce pins you to the track and the normal-tracking is fast
-  enough for a ~1 s lap) but only a real playtest proves it. If it spits you off, lower
-  `LOOP_R` in `tools/arena_def.py` and rebuild — a smaller loop needs less entry speed.
-- **Upgrade pickups.** Both upgrades are fitted at spawn by the server. Turning them into
-  floor pickups + a per-player garage is the obvious next step now that `CartUpgrades` has
-  `installAll` / `status` / `forget`.
-- **Flame visibility for other players.** The plumes are owner-local; the geometry replicates.
-- **Perf.** ~103 parts/cart at Medium. Set `CartConfig.Rig.Detail = "Low"` (~40 parts)
-  before 20 carts are on screen.
+- **Real audio assets.** The sounds (roll/drift/boost/wind/impact/bell/land/score) are still
+  stock `rbxasset://` placeholders in the right pitch family, but the mix is complete:
+  server-created beds spatialise for other players, wind/impact layers, combo-pitched
+  score blips. Drop in uploaded IDs and you're done.
+- **Custom animation IDs** for push/hang/turn. The `CartConfig.Coupling.Animations` slots are
+  wired now (custom clip wins, then the avatar's own `run`/`idle`/`fall`, then built-ins),
+  and push stands idle at rest, braces under braking and dips on landing — but no custom
+  clips are shipped, so grip-true arm posing still needs your uploads.
+- **The loop is still unplayed in Studio** (no Studio in the build environment), but it is
+  now instrumented: boost pads on the run-up, a completion detector that pays points, and
+  landing slopes. The maths says it works (~16 studs tall, downforce pins you to the track,
+  normal-tracking fast enough for a ~1 s lap). If it spits you off, lower `LOOP_R` in
+  `tools/arena_def.py` and rebuild — a smaller loop needs less entry speed.
+- **Upgrade pickups.** All upgrades (afterburner, thrusters, cargo, bumper guard, handle
+  bell/lamp) are fitted at spawn. Themes *are* chosen per player now (`G`, persisted),
+  but floor pickups are still not implemented.
+- **Flame visibility:** solved in v0.7 — `CartVFX` builds the emitters on every client for
+  every cart and drives them from replicated attributes.
+- **Perf.** ~155 parts/cart at Medium (basket v2 + upgrades). Set
+  `CartConfig.Rig.Detail = "Low"` (~40 parts) before 20 carts are on screen. Distant
+  carts already skip wheel/VFX work past 220/400 studs; streaming is enabled.
 - **The authority check is a sanity net, not anti-cheat.** Physics ownership still lives on
   the client; a determined cheater can teleport slowly. Server-owned carts would fix it and
   would cost input latency — a trade worth making only once the game is fun enough to exploit.

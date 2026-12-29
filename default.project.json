@@ -31,7 +31,10 @@
       "$className": "Workspace",
       "$properties": {
         "FilteringEnabled": true,
-        "Gravity": 196.2
+        "Gravity": 196.2,
+        "StreamingEnabled": true,
+        "StreamingMinRadius": 128,
+        "StreamingTargetRadius": 256
       }
     },
     "Lighting": {
@@ -48,11 +51,51 @@
           0.55
         ],
         "Brightness": 2.2,
-        "ClockTime": 15.5,
+        "ClockTime": 16.8,
         "GlobalShadows": true,
-        "EnvironmentDiffuseScale": 0.35,
-        "EnvironmentSpecularScale": 0.4,
-        "FogEnd": 800
+        "EnvironmentDiffuseScale": 0.5,
+        "EnvironmentSpecularScale": 0.55,
+        "FogEnd": 650
+      },
+      "Sky": {
+        "$className": "Sky",
+        "CelestialBodiesShown": true,
+        "MoonAngularSize": 8,
+        "StarCount": 3000
+      },
+      "Atmosphere": {
+        "$className": "Atmosphere",
+        "Density": 0.3,
+        "Offset": 0.25,
+        "Color": [
+          0.75,
+          0.82,
+          0.95
+        ],
+        "Glare": 0.15,
+        "Haze": 1.2
+      },
+      "BloomEffect": {
+        "$className": "BloomEffect",
+        "Intensity": 0.35,
+        "Size": 18,
+        "Threshold": 0.9
+      },
+      "ColorCorrectionEffect": {
+        "$className": "ColorCorrectionEffect",
+        "Brightness": 0.02,
+        "Contrast": 0.06,
+        "Saturation": 0.1,
+        "TintColor": [
+          1,
+          0.98,
+          0.94
+        ]
+      },
+      "SunRaysEffect": {
+        "$className": "SunRaysEffect",
+        "Intensity": 0.07,
+        "Spread": 0.75
       }
     }
   }

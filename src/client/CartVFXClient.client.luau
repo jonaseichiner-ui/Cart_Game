@@ -49,6 +49,7 @@ end)
 cartsFolder.ChildRemoved:Connect(untrack)
 
 local VFX_MAX_DISTANCE = 400 -- studs from the camera; beyond this, skip the per-frame work
+local WHEELS_MAX_DISTANCE = 220 -- distant carts keep their last wheel pose (invisible)
 
 RunService.RenderStepped:Connect(function(dt)
 	local cam = workspace.CurrentCamera
@@ -56,9 +57,12 @@ RunService.RenderStepped:Connect(function(dt)
 	for cart in pairs(tracked) do
 		if cart.Parent then
 			local chassis = cart.PrimaryPart
-			if not camPos or not chassis or (chassis.Position - camPos).Magnitude <= VFX_MAX_DISTANCE then
+			local dist = (camPos and chassis) and (chassis.Position - camPos).Magnitude or 0
+			if not camPos or not chassis or dist <= VFX_MAX_DISTANCE then
 				CartVFX.update(cart, dt)
-				CartWheels.update(cart, dt)
+				if not camPos or dist <= WHEELS_MAX_DISTANCE then
+					CartWheels.update(cart, dt)
+				end
 			end
 		else
 			untrack(cart)

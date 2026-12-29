@@ -11,6 +11,8 @@
 	from that exact point (rear casters, rear bumper, underside).
 ]]
 
+local Players = game:GetService("Players")
+
 local CartVFX = {}
 
 local Cfg = require(script.Parent.CartConfig)
@@ -85,6 +87,59 @@ local function makeSmoke(name: string, parent: Attachment, rate: number): Partic
 	return e
 end
 
+-- Flame emitters for EVERY cart on THIS client (v0.7). CartVFXClient runs on
+-- every player for every cart, so building the emitters here -- and driving
+-- them from the replicated BoostActive/ThrusterSide attributes -- is what
+-- makes flames visible to other players. The owner's CartUpgrades.updateFlames
+-- still finds these same attachments/emitters and owns heat tint + light.
+local function flameAtt(chassis, name, x, y, z)
+	local att = chassis:FindFirstChild(name)
+	if att then
+		return att
+	end
+	att = Instance.new("Attachment")
+	att.Name = name
+	att.CFrame = CFrame.new(px(x), px(y), px(z))
+	att.Parent = chassis
+	return att
+end
+
+local function flameEmitter(parent, name, color, direction)
+	local existing = parent:FindFirstChild(name)
+	if existing then
+		return existing
+	end
+	local e = Instance.new("ParticleEmitter")
+	e.Name = name
+	e.Texture = SPARK_TEX
+	e.Enabled = false
+	e.Rate = 0
+	e.Lifetime = NumberRange.new(0.18, 0.34)
+	e.Speed = pxRange(26, 42)
+	e.SpreadAngle = Vector2.new(9, 9)
+	e.EmissionDirection = direction
+	e.Drag = 1.4
+	e.LightEmission = 1
+	e.LightInfluence = 0
+	e.Acceleration = Vector3.new(0, 3, 0)
+	e.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, px(0.9)),
+		NumberSequenceKeypoint.new(1, px(0.15)),
+	})
+	e.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.05),
+		NumberSequenceKeypoint.new(0.6, 0.35),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	e.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 246, 210)),
+		ColorSequenceKeypoint.new(0.45, color),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(120, 60, 30)),
+	})
+	e.Parent = parent
+	return e
+end
+
 function CartVFX.build(cart: Model)
 	local chassis = cart.PrimaryPart
 	if not chassis then
@@ -109,6 +164,17 @@ function CartVFX.build(cart: Model)
 		prevSpeed = 0,
 		prevVy = 0,
 		ready = false,
+		flameBoost = nil,
+		flameL = nil,
+		flameR = nil,
+		boostLight = nil,
+		flameHeatBucket = -1,
+		wind = nil,
+		skids = {},
+		skidIndex = 1,
+		lastSkidL = nil,
+		lastSkidR = nil,
+		lastImpactId = 0,
 	}
 
 	-- Drift smoke + sparks on both rear casters.
@@ -188,6 +254,57 @@ function CartVFX.build(cart: Model)
 	trail.Parent = chassis
 	data.trail = trail
 
+	-- flames + wind streaks (all carts, this client) (v0.7)
+	local roofY = Cfg.Rig.BasketFloorY + Cfg.Rig.BasketHeight + 0.5
+	if cart:GetAttribute("Afterburner") then
+		local batt = flameAtt(chassis, "BoostFlameAttach", 0, roofY, 1.0)
+		data.flameBoost = flameEmitter(batt, "BoostFlame", V.FlameColor, Enum.NormalId.Back)
+		local light = batt:FindFirstChild("BoostLight")
+		if not light then
+			light = Instance.new("PointLight")
+			light.Name = "BoostLight"
+			light.Color = V.FlameColor
+			light.Range = 14
+			light.Brightness = 0
+			light.Parent = batt
+		end
+		data.boostLight = light
+	end
+	if cart:GetAttribute("DriftThrusters") then
+		local sideY = Cfg.Rig.BasketFloorY + 0.55
+		local halfW2 = Cfg.Rig.BasketWidth / 2
+		data.flameL = flameEmitter(
+			flameAtt(chassis, "ThrusterFlameAttachL", -halfW2 - 0.42, sideY, 0),
+			"ThrusterFlameL", V.FlameColorHot, Enum.NormalId.Left)
+		data.flameR = flameEmitter(
+			flameAtt(chassis, "ThrusterFlameAttachR", halfW2 + 0.42, sideY, 0),
+			"ThrusterFlameR", V.FlameColorHot, Enum.NormalId.Right)
+	end
+	do
+		local windAtt = flameAtt(chassis, "WindAttach", 0, roofY - 0.7,
+			-(Cfg.Rig.BasketLength * 0.5))
+		local wind = Instance.new("ParticleEmitter")
+		wind.Name = "SpeedWind"
+		wind.Texture = SMOKE_TEX
+		wind.Rate = 0
+		wind.Enabled = false
+		wind.Lifetime = NumberRange.new(0.2, 0.4)
+		wind.Speed = pxRange(16, 30)
+		wind.SpreadAngle = Vector2.new(25, 25)
+		wind.EmissionDirection = Enum.NormalId.Back
+		wind.Drag = 0.5
+		wind.LightEmission = 0
+		wind.LightInfluence = 0
+		wind.Size = pxSeq({ { 0, 0.3 }, { 1, 0.9 } })
+		wind.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.55),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		wind.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255))
+		wind.Parent = windAtt
+		data.wind = wind
+	end
+
 	data.ready = true
 	cache[cart] = data
 	return data
@@ -232,6 +349,16 @@ function CartVFX.update(cart: Model, dt: number?)
 	local speedFactor = math.clamp(speed / V.SmokeSpeedMin, 0, 1)
 	local driftStrength = slipFactor * speedFactor
 
+	-- distant carts emit less (they are updating on every client already)
+	local cam = workspace.CurrentCamera
+	local distMul = 1
+	if cam then
+		local dNow = (chassis.Position - cam.CFrame.Position).Magnitude
+		if dNow > 280 then
+			distMul = 0.45
+		end
+	end
+
 	local smokeOn = V.SmokeEnabled and driftStrength > 0.03
 	local smokeBucket = math.floor(slipFactor * 20 + 0.5)
 	if data.smokeBucket ~= smokeBucket then
@@ -243,7 +370,7 @@ function CartVFX.update(cart: Model, dt: number?)
 	end
 	for _, emitter in ipairs(data.smoke) do
 		emitter.Enabled = smokeOn
-		emitter.Rate = V.SmokeRate * driftStrength
+		emitter.Rate = V.SmokeRate * driftStrength * distMul
 	end
 
 	-- ── Sparks ──────────────────────────────────────────────────────────────
@@ -253,7 +380,7 @@ function CartVFX.update(cart: Model, dt: number?)
 	end
 	for _, emitter in ipairs(data.sparks) do
 		emitter.Enabled = sparkStrength > 0.05
-		emitter.Rate = V.SparkRate * sparkStrength
+		emitter.Rate = V.SparkRate * sparkStrength * distMul
 	end
 
 	-- ── Acceleration puff ───────────────────────────────────────────────────
@@ -270,6 +397,121 @@ function CartVFX.update(cart: Model, dt: number?)
 		data.land:Emit(math.floor(6 + 22 * impact))
 	end
 	data.prevVy = vy
+
+	-- ── Flames from replicated attributes (all carts, this client) ─────────
+	local boostOn = cart:GetAttribute("BoostActive") == true
+	if data.flameBoost then
+		data.flameBoost.Enabled = boostOn
+		data.flameBoost.Rate = boostOn and 220 * distMul or 0
+		local bucket = cart:GetAttribute("HeatBucket") or 0
+		if bucket ~= data.flameHeatBucket and data.flameBoost.Parent then
+			data.flameHeatBucket = bucket
+			local t = math.clamp(bucket / 20, 0, 1)
+			data.flameBoost.Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 250, 235)),
+				ColorSequenceKeypoint.new(0.45, V.FlameColor:Lerp(V.FlameColorHot, t)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(120, 60, 30)),
+			})
+		end
+	end
+	if data.boostLight then
+		local flicker = 0.85 + 0.15 * math.sin(os.clock() * 43)
+		local targetB = boostOn and (7 * flicker) or 0
+		data.boostLight.Brightness = data.boostLight.Brightness
+			+ (targetB - data.boostLight.Brightness) * math.clamp(dt * 10, 0, 1)
+	end
+	local tSide = cart:GetAttribute("ThrusterSide") or 0
+	if data.flameL then
+		local on = tSide > 0
+		data.flameL.Enabled = on
+		data.flameL.Rate = on and 130 * distMul or 0
+	end
+	if data.flameR then
+		local on = tSide < 0
+		data.flameR.Enabled = on
+		data.flameR.Rate = on and 130 * distMul or 0
+	end
+
+	-- ── wind streaks at very high speed ────────────────────────────────────
+	if data.wind then
+		local windT = math.clamp((speed - 65) / 45, 0, 1)
+		data.wind.Enabled = windT > 0.05
+		data.wind.Rate = 90 * windT * distMul
+	end
+
+	-- ── impact spark burst (owner sets ImpactId/ImpactStrength attributes) ─
+	local impactId = cart:GetAttribute("ImpactId") or 0
+	if impactId ~= data.lastImpactId then
+		data.lastImpactId = impactId
+		local strength = math.clamp(cart:GetAttribute("ImpactStrength") or 0.5, 0.1, 1)
+		for _, emitter in ipairs(data.sparks) do
+			emitter:Emit(math.floor(10 + 18 * strength))
+		end
+		if data.land then
+			data.land:Emit(math.floor(6 + 14 * strength))
+		end
+	end
+
+	-- ── skid marks (owner's own cart only -- client-local pooled parts) ────
+	do
+		local isOwner = cart:GetAttribute("OwnerUserId") == Players.LocalPlayer.UserId
+		local skidStrength = math.clamp((slip - V.SkidSlipEnter) / 0.3, 0, 1)
+			* math.clamp(speed / 40, 0, 1)
+		if isOwner and V.SkidEnabled and skidStrength > 0.15 and speed > 14 then
+			local rearX2 = Cfg.Rig.BasketWidth * 0.5 - Cfg.Rig.WheelInset
+			local rearZ2 = Cfg.Rig.BasketLength * 0.5 - 0.42 + (Cfg.Wheels.CasterTrail or 0.22)
+			local wheelY2 = Cfg.Rig.WheelRadius - Cfg.Rig.RideHeight
+			local params = RaycastParams.new()
+			params.FilterType = Enum.RaycastFilterType.Exclude
+			params.FilterDescendantsInstances = { cart }
+			params.IgnoreWater = true
+			for si, sx in ipairs({ -1, 1 }) do
+				local origin = cf * Vector3.new(sx * px(rearX2), px(wheelY2), px(rearZ2))
+				local hit = workspace:Raycast(origin, -cf.UpVector * 4, params)
+				if hit and hit.Normal:Dot(cf.UpVector) > 0.3 then
+					local lastKey = si == 1 and "lastSkidL" or "lastSkidR"
+					local lastPos = data[lastKey]
+					local flatDist = lastPos and (Vector3.new(hit.Position.X, 0, hit.Position.Z)
+						- Vector3.new(lastPos.X, 0, lastPos.Z)).Magnitude or 999
+					if flatDist > px(1.4) or not lastPos then
+						local seg = data.skids[data.skidIndex]
+						if not seg then
+							local partInst = Instance.new("Part")
+							partInst.Name = "SkidMark"
+							partInst.Anchored = true
+							partInst.CanCollide = false
+							partInst.CanQuery = false
+							partInst.CanTouch = false
+							partInst.Material = Enum.Material.SmoothPlastic
+							partInst.Color = Color3.fromRGB(38, 40, 44)
+							partInst.Parent = workspace
+							seg = { part = partInst, age = 99 }
+							data.skids[data.skidIndex] = seg
+						end
+						data.skidIndex = data.skidIndex + 1
+						if data.skidIndex > 90 then
+							data.skidIndex = 1
+						end
+						local flatVel = Vector3.new(vel.X, 0, vel.Z)
+						local dirv = flatVel.Magnitude > 0.1 and flatVel.Unit or cf.LookVector
+						local segLen = math.clamp(flatDist * 1.3, px(0.7), px(3.2))
+						seg.part.Size = Vector3.new(px(0.52), 0.05, segLen)
+						local placePos = hit.Position + hit.Normal * 0.04
+						seg.part.CFrame = CFrame.lookAt(placePos, placePos + dirv, hit.Normal)
+						seg.age = 0
+						data[lastKey] = hit.Position
+					end
+				end
+			end
+		end
+		for _, seg in ipairs(data.skids) do
+			if seg.age < V.SkidLifetime then
+				seg.age = seg.age + dt
+				local t = math.clamp(seg.age / V.SkidLifetime, 0, 1)
+				seg.part.Transparency = 0.35 + 0.65 * t
+			end
+		end
+	end
 
 	-- ── Trail ribbon ────────────────────────────────────────────────────────
 	local trailOn = V.TrailEnabled and speed > V.TrailSpeedMin

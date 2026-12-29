@@ -5,10 +5,11 @@ Why a mirror: Luau can't run outside Roblox, so the renderer reimplements the
 same part list. verify_against_config() parses CartConfig.luau and shouts if the
 two drift apart, so the renders can't silently lie.
 """
+import math
 import pathlib
 import re
 
-from geom import Part, rot_x, rot_y
+from geom import Part, rot_x, rot_y, rot_z
 
 # ── CartConfig.Rig, mirrored ─────────────────────────────────────────────────
 R = dict(
@@ -154,33 +155,77 @@ def build_cart(detail="Medium", origin=(0.0, 0.0, 0.0), theme="Classic", include
 
     rail_heights = [floor_y + t * 0.5, (floor_y + top_y) * 0.5, top_y - t * 0.5]
 
+    # tapered walls (mirrors CartRig v0.7): sides slope out, front slopes fwd
+    SIDE_SLOPE, FRONT_SLOPE = 0.07, 0.09
+
+    def side_x(sx, ry):
+        return sx * (half_w - t * 0.5 + SIDE_SLOPE * (ry - floor_y))
+
+    mid_y = (floor_y + top_y) * 0.5
     for sx in (-1, 1):
-        x = sx * (half_w - t * 0.5)
         if solid:
             P("BasketSide", (0.07, R["BasketHeight"], R["BasketLength"]),
-              (x, (floor_y + top_y) * 0.5, 0), C["Basket"])
+              (side_x(sx, mid_y), mid_y, 0), C["Basket"])
         else:
+            tilt = rot_z(-sx * math.atan(SIDE_SLOPE))
             z = -half_l + spacing * 0.5
             while z < half_l - spacing * 0.4:
-                P("Wire", (t, R["BasketHeight"], t), (x, (floor_y + top_y) * 0.5, z), C["Basket"])
+                P("Wire", (t, R["BasketHeight"], t), (side_x(sx, mid_y), mid_y, z),
+                  C["Basket"], rot=tilt)
                 z += spacing
-            for ry in rail_heights:
-                col = C["Basket"] if ry == rail_heights[2] else C["BasketShade"]
-                P("Wire", (t, t, R["BasketLength"]), (x, ry, 0), col)
+            for i, ry in enumerate(rail_heights):
+                rim = i == 2
+                col = C["Basket"] if rim else C["BasketShade"]
+                P("Wire", (t * 1.6 if rim else t, t * 1.6 if rim else t, R["BasketLength"]),
+                  (side_x(sx, ry), ry, 0), col)
+            for bi, zc in enumerate((-0.78, 0.78)):
+                dirn = 1 if bi == 0 else -1
+                by = floor_y + R["BasketHeight"] * 0.62
+                P("SideBrace", (t * 0.9, R["BasketHeight"] * 0.92, t * 0.9),
+                  (side_x(sx, by) + sx * 0.02, by, zc), C["BasketShade"],
+                  rot=rot_x(dirn * 0.62))
 
     for sz in (-1, 1):
-        z = sz * (half_l - t * 0.5)
+        is_front = sz < 0
+
+        def end_z(ry, sz=sz, is_front=is_front):
+            return sz * (half_l - t * 0.5 + (FRONT_SLOPE * (ry - floor_y) if is_front else 0))
+
         if solid:
             P("BasketEnd", (R["BasketWidth"], R["BasketHeight"], 0.07),
-              (0, (floor_y + top_y) * 0.5, z), C["Basket"])
+              (0, mid_y, end_z(mid_y)), C["Basket"])
         else:
+            tilt_f = rot_x(-math.atan(FRONT_SLOPE)) if is_front else None
             x = -half_w + spacing * 0.5
             while x < half_w - spacing * 0.4:
-                P("Wire", (t, R["BasketHeight"], t), (x, (floor_y + top_y) * 0.5, z), C["Basket"])
+                P("Wire", (t, R["BasketHeight"], t), (x, mid_y, end_z(mid_y)),
+                  C["Basket"], rot=tilt_f)
                 x += spacing
-            for ry in rail_heights:
-                col = C["Basket"] if ry == rail_heights[2] else C["BasketShade"]
-                P("Wire", (R["BasketWidth"], t, t), (0, ry, z), col)
+            for i, ry in enumerate(rail_heights):
+                rim = i == 2
+                col = C["Basket"] if rim else C["BasketShade"]
+                P("Wire", (R["BasketWidth"] + (SIDE_SLOPE * R["BasketHeight"] if rim else 0),
+                           t * 1.6 if rim else t, t * 1.6 if rim else t),
+                  (0, ry, end_z(ry)), col)
+
+    # front loading gate + latch (mirrors CartRig)
+    if not solid:
+        gate_mid_y = floor_y + R["BasketHeight"] * 0.52
+        gate_z = -(half_l + 0.04 + FRONT_SLOPE * (gate_mid_y - floor_y))
+        gate_tilt = rot_x(-math.atan(FRONT_SLOPE))
+        for gx in (-0.58, 0.58):
+            P("GatePost", (0.09, R["BasketHeight"] * 0.86, 0.09),
+              (gx, gate_mid_y, gate_z), C["Frame"], rot=gate_tilt)
+        P("GateMid", (1.25, 0.09, 0.09),
+          (0, gate_mid_y + R["BasketHeight"] * 0.2,
+           gate_z - FRONT_SLOPE * R["BasketHeight"] * 0.2), C["Frame"], rot=gate_tilt)
+        P("GateLatch", (0.2, 0.13, 0.12), (0.62, gate_mid_y, gate_z - 0.03),
+          C["Accent"], rot=gate_tilt)
+
+    # rear reflectors
+    for sx in (-1, 1):
+        P("RearReflector" + ("L" if sx < 0 else "R"), (0.34, 0.12, 0.06),
+          (sx * (half_w - 0.32), floor_y - 0.02, half_l + 0.04), C["Accent"])
 
     # corner posts + plastic caps
     for sx in (-1, 1):
@@ -212,6 +257,8 @@ def build_cart(detail="Medium", origin=(0.0, 0.0, 0.0), theme="Classic", include
     P("HandleGrip", (1.1, 0.22, 0.22), (0, hy, half_l - 0.1), C["Accent"])
     P("HandleGripL", (0.3, 0.2, 0.2), (-half_w + 0.3, hy, half_l - 0.1), C["Grip"])
     P("HandleGripR", (0.3, 0.2, 0.2), (half_w - 0.3, hy, half_l - 0.1), C["Grip"])
+    for i in range(-2, 3):
+        P("HandleRib", (0.09, 0.27, 0.27), (i * 0.23, hy, half_l - 0.1), C["Grip"])
     P("HandlePlate", (0.62, 0.26, 0.05), (0, hy, half_l), C["Plaque"])
 
     # casters: yoke -> forks + wheel (hub, treads)
@@ -223,21 +270,25 @@ def build_cart(detail="Medium", origin=(0.0, 0.0, 0.0), theme="Classic", include
         for sz in (-1, 1):
             suffix = ("Rear" if sz > 0 else "Front") + ("Left" if sx < 0 else "Right")
             px, pz = sx * wheel_x, sz * wheel_z
+            wz = pz + 0.22  # caster trail (mirrors CartWheels.CasterTrail)
             P("CasterYoke" + suffix, (0.3, 0.09, 0.3), (px, wheel_y + 0.42, pz), C["Frame"])
             for fx in (-1, 1):
                 P("CasterFork" + suffix, (0.06, 0.4, 0.18),
-                  (px + fx * 0.14, wheel_y + 0.16, pz), C["Frame"])
+                  (px + fx * 0.14, wheel_y + 0.16, wz), C["Frame"])
             P("Wheel" + suffix, (R["WheelWidth"], R["WheelRadius"] * 2, R["WheelRadius"] * 2),
-              (px, wheel_y, pz), C["Tire"], shape="prism", axis="x", segments=22)
+              (px, wheel_y, wz), C["Tire"], shape="prism", axis="x", segments=22)
             P("WheelHub" + suffix,
               (R["WheelWidth"] * 1.14, R["WheelRadius"] * 0.92, R["WheelRadius"] * 0.92),
-              (px, wheel_y, pz), C["Hub"], shape="prism", axis="x", segments=22)
+              (px, wheel_y, wz), C["Hub"], shape="prism", axis="x", segments=22)
+            P("WheelMarker" + suffix, (0.07, 0.17, 0.17),
+              (px + sx * R["WheelWidth"] * 0.6, wheel_y + R["WheelRadius"] * 0.52, wz),
+              C["Accent"])
             for i in range(tread_count):
                 ang = (2 * 3.141592653589793 / tread_count) * i
                 r = rot_x(ang)
                 off = r @ [0, R["WheelRadius"] * 0.94, 0]
                 P("Tread" + suffix, (R["WheelWidth"] * 1.05, 0.1, 0.2),
-                  (px + off[0], wheel_y + off[1], pz + off[2]), C["Grip"], rot=r)
+                  (px + off[0], wheel_y + off[1], wz + off[2]), C["Grip"], rot=r)
 
     def gripY(world_height):
         return (world_height - ride * S) / S
@@ -282,6 +333,9 @@ def build_afterburner(origin=(0.0, 0.0, 0.0), flame=False):
     P("FinR", (0.06, 0.34, 0.56), (0.28, 0, 0.06), C["Accent"])
     P("StrapFront", (0.58, 0.1, 0.1), (0, -0.2, -0.3), C["Grip"])
     P("StrapRear", (0.58, 0.1, 0.1), (0, -0.2, 0.3), C["Grip"])
+    for i in range(5):
+        P(f"HeatGauge{i + 1}", (0.36, 0.06, 0.08), (0, 0.27, -0.26 + i * 0.13),
+          C["Accent"])
 
     if flame:
         # a stand-in for the particle plume: translucent nested prisms

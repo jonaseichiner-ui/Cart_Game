@@ -13,8 +13,8 @@ re-deriving it. Written in English on purpose. If anything here disagrees with t
 | What | A Roblox place: a voxel shopping cart with drift physics, upgrades, VFX, scoring and a pusher who rides along. |
 | Engine | Roblox (Luau). R15, R6 and Rthro avatars all work. |
 | Deliverable | `CartGame.rbxlx` in the **repository root**. Open in Studio → Play. No plugins, no uploaded assets. |
-| Version | `CartConfig.Version` in `src/shared/CartConfig.luau` (currently `0.6.4`). |
-| Place contents | 109 parts, 17 scripts, 5 folders, ~247 KB. |
+| Version | `CartConfig.Version` in `src/shared/CartConfig.luau` (currently `0.7.0`). |
+| Place contents | 231 parts, 17 scripts, 5 folders, ~433 KB. |
 | Source of truth | `src/`. `CartGame.rbxlx` is **generated** — never hand-edit it. |
 | Numbers | `src/shared/CartConfig.luau` only. No magic numbers elsewhere. |
 | Verify | `python3 tools/sim_check.py && python3 tools/coupling_check.py && python3 tools/build_place.py && python3 tools/verify_place.py` |
@@ -315,13 +315,14 @@ drift+thrusters 31.3°, afterburner peak 122.9, authority ceiling 167.
 
 ## 11. Known limitations / deliberately not done
 
-- **Audio is placeholder.** Five stock `rbxasset://` sounds in the right pitch family. Drop in
-  uploaded ids.
-- **Custom animation clips.** The game uses the avatar's own run/fall animations plus
-  procedural lean/roll. Better push/dangle clips would need uploads; the slots are
-  `CartConfig.Coupling.Animations`.
+- **Audio IDs are placeholder** (the mix is complete: server-created roll/drift/boost/wind/
+  impact/bell beds spatialise for everyone; `CartAudio` adopts them). Drop in uploaded ids.
+- **Custom animation clips are wired but not shipped.** `CartConfig.Coupling.Animations`
+  wins when set, then the avatar's own run/idle/fall, then built-ins; push idles at rest,
+  braces under braking and dips on landing procedurally.
 - **Anti-cheat is light.** Speed/teleport sampling only; no raycast validation.
-- **One cart per player, no persistence.** No save, no leaderboard, no shop.
+- **Persistence is best-score + theme only** (DataStore `CartGameMeta_v1`, pcall-safe, plus
+  `leaderstats` Points/Best). No shop/economy yet; upgrades are still fitted at spawn.
 - **No mobile-specific tuning** beyond the touch layout.
 - Nothing has been playtested inside Roblox by the agent that wrote it — the physics is
   verified by simulation, not by feels. If something feels wrong, say at which speed.

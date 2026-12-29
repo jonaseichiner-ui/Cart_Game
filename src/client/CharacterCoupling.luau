@@ -75,6 +75,8 @@ function CharacterCoupling.new(player: Player, cart: Model, driveState): any
 	self.cart = cart
 	self.driveState = driveState
 	self.phase = "Push"
+	self.prevGrounded = true
+	self.landDip = 0
 
 	self.humanoid = nil
 	self.root = nil
@@ -303,12 +305,33 @@ function CharacterCoupling:_bindCharacter(character: Model)
 		self.stuckTime = 0
 
 		-- ── animations ───────────────────────────────────────────────────────
+		-- Custom clips from CartConfig.Coupling.Animations win when set (the
+		-- slots existed since v0.6 but were never read); otherwise the
+		-- character's own Animate-script clips, then built-in fallbacks.
 		local rigKey = (humanoid.RigType == Enum.HumanoidRigType.R6) and "R6" or "R15"
 		local ids = ANIM[rigKey] or ANIM.R15
-		local runId = charAnimId(character, "run") or charAnimId(character, "walk") or ids.run
-		local dangleId = charAnimId(character, "fall") or ids.dangle
+		local cfgAnim = C.Animations or {}
+		local function pick(cfgId, animName, fallback)
+			if cfgId and cfgId ~= "" then
+				return cfgId
+			end
+			return charAnimId(character, animName) or fallback
+		end
+		local runId = pick(cfgAnim.PushLoop, "run", ids.run)
+		if runId == ids.run then
+			runId = charAnimId(character, "walk") or runId
+		end
+		local idleId = pick(cfgAnim.Idle, "idle", "")
+		local dangleId = pick(cfgAnim.HangIdle, "fall", ids.dangle)
+		local hangLId = pick(cfgAnim.HangTurnLeft, "fall", dangleId)
+		local hangRId = pick(cfgAnim.HangTurnRight, "fall", dangleId)
 		self.tracks.run = self:_loadTrack(humanoid, runId)
+		self.tracks.idle = idleId ~= "" and self:_loadTrack(humanoid, idleId) or nil
 		self.tracks.dangle = self:_loadTrack(humanoid, dangleId)
+		self.tracks.hangAccel = (cfgAnim.HangAccel and cfgAnim.HangAccel ~= "")
+			and self:_loadTrack(humanoid, cfgAnim.HangAccel) or nil
+		self.tracks.hangL = self:_loadTrack(humanoid, hangLId)
+		self.tracks.hangR = self:_loadTrack(humanoid, hangRId)
 		if not self.tracks.run then
 			warn("[CartCoupling] run animation failed to load for " .. rigKey)
 		end
@@ -385,6 +408,20 @@ function CharacterCoupling:_step(dt: number)
 	local d = self.driveState or {}
 	local speed = d.speed or 0
 
+	-- landing absorb: on touchdown from a real fall, dip the root attachment
+	-- for a few frames (procedural crouch under the real clips)
+	local groundedNow = d.grounded ~= false
+	if groundedNow and not self.prevGrounded then
+		local fallV = math.abs(d.vy or 0)
+		if fallV > 24 then
+			self.landDip = math.clamp(fallV / 110, 0.15, 1)
+		end
+	end
+	self.prevGrounded = groundedNow
+	self.landDip = self.landDip * math.exp(-6 * dt)
+	local dipOffset = CFrame.new(0, -0.2 * self.landDip, -0.35)
+	local dipPitch = CFrame.Angles(0.28 * self.landDip, 0, 0)
+
 	-- phase switch with hysteresis
 	if self.phase == "Push" and speed > HANG_ON_SPEED then
 		self:_applyPhase("Hang", false)
@@ -395,19 +432,34 @@ function CharacterCoupling:_step(dt: number)
 	if self.phase == "Hang" then
 		-- bank into the slide so he whips through corners
 		local swing = math.clamp(-(d.slip or 0) * C.HangRollSwing, -0.7, 0.7)
-		self.rootAttachment.CFrame = CFrame.new(0, 0, -0.35)
-			* CFrame.Angles(-(C.HangPitchBack - 0.12), 0, swing)
-		self:_play("dangle", math.clamp(speed / 45, 0.8, 1.8))
+		self.rootAttachment.CFrame = dipOffset
+			* CFrame.Angles(-(C.HangPitchBack - 0.12) + 0.28 * self.landDip, 0, swing)
+		-- clip choice: straight-line accel clip, else lean into the turn side
+		local hangKey = "dangle"
+		if (d.slip or 0) > 0.12 and self.tracks.hangR then
+			hangKey = "hangR"
+		elseif (d.slip or 0) < -0.12 and self.tracks.hangL then
+			hangKey = "hangL"
+		elseif (d.throttle or 0) > 0.4 and self.tracks.hangAccel then
+			hangKey = "hangAccel"
+		end
+		self:_play(hangKey, math.clamp(speed / 45, 0.8, 1.8))
 	else
-		-- run cycle speed follows the real speed, so the legs do not skate
-		self:_play("run", math.clamp(speed / 15, 0.5, 2.4))
+		if speed < 2.5 and (d.throttle or 0) < 0.05 and self.tracks.idle then
+			-- standing at the handle instead of running on the spot
+			self:_play("idle", 1)
+		else
+			-- run cycle speed follows the real speed, so the legs do not skate
+			self:_play("run", math.clamp(speed / 15, 0.5, 2.4))
+		end
 
-		-- lean INTO the push when throttling, roll with the corner: the two
-		-- extra "animations" asked for (accelerate / turn), done with the
-		-- constraint's own orientation instead of an asset.
+		-- lean INTO the push when throttling, brace back under braking, roll
+		-- with the corner: the extra "animations" done with the constraint's
+		-- own orientation instead of an asset.
 		local lean = math.clamp((d.throttle or 0) * C.PushLeanMax, 0, C.PushLeanMax)
+			- math.clamp((d.brake or 0) * 0.14, 0, 0.14)
 		local roll = math.clamp(-(d.slip or 0) * C.PushRollGain, -C.PushRollMax, C.PushRollMax)
-		self.rootAttachment.CFrame = CFrame.new(0, 0, -0.35) * CFrame.Angles(-lean, 0, roll)
+		self.rootAttachment.CFrame = dipOffset * dipPitch * CFrame.Angles(-lean, 0, roll)
 	end
 
 	-- ── watchdog: never leave the player behind, never freeze them ───────────

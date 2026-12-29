@@ -8,6 +8,12 @@
 	  DRIFT THRUSTER Mount_Left    side pods that push the tail out while you are
 	                Mount_Right   already sliding — rewards committed drifts
 
+	v0.7 adds cargo (Mount_Belt), a bumper guard (Mount_Front) and handle
+	gear (Mount_Handle -- bell + lamp), theme-aware palettes, a heat gauge on
+	the afterburner tank, side-aware thruster flames with a real yaw kick,
+	and replicated BoostActive/ThrusterSide attributes so other players see
+	the flames (CartVFX builds the emitters for every cart).
+
 	Every upgrade follows the same three pieces:
 	  1. attach*()  builds geometry and welds it through CartMounts (part of the
 	                same rigid body, so mass and mounts are real)
@@ -27,6 +33,19 @@ local A = Cfg.Upgrades.Afterburner
 local D = Cfg.Upgrades.DriftThruster
 local C = Cfg.Rig.Colors
 
+-- Theme-aware palette (was hard-coded Classic, so upgrades never followed
+-- a themed cart).
+local function paletteFor(cart)
+	local themes = Cfg.Rig.Themes or {}
+	return themes[cart:GetAttribute("Theme") or ""] or C
+end
+
+local function setCartAttr(cart, name, value)
+	if cart:GetAttribute(name) ~= value then
+		cart:SetAttribute(name, value)
+	end
+end
+
 -- Upgrades are modelled in the same "rig units" as the cart, so they scale with
 -- CartConfig.Rig.Scale or a big cart ends up with a toy rocket on the roof.
 local S = Cfg.Rig.Scale or 1
@@ -40,17 +59,18 @@ end
 local state: { [Model]: any } = {}
 
 local function blankState()
-	return { heat = 0, locked = 0, firing = false, active = false, thrusters = false }
+	return { heat = 0, locked = 0, firing = false, active = false, thrusters = false, thrusterSide = 0, gauges = nil }
 end
 
 -- ── part helpers ────────────────────────────────────────────────────────────
-local function part(name, size, cf, color, parent)
+local function part(name, size, cf, color, parent, material, reflectance)
 	local p = Instance.new("Part")
 	p.Name = name
 	p.Size = scaledSize(size)
 	p.CFrame = scaledCF(cf)
 	p.Color = color
-	p.Material = Enum.Material.SmoothPlastic
+	p.Material = material or Enum.Material.SmoothPlastic
+	p.Reflectance = reflectance or 0
 	p.Anchored = false
 	p.CanCollide = false
 	p.CanQuery = false
@@ -62,10 +82,21 @@ local function part(name, size, cf, color, parent)
 	return p
 end
 
-local function cylinder(name, size, cf, color, parent)
-	local p = part(name, size, cf, color, parent)
+local function cylinder(name, size, cf, color, parent, material, reflectance)
+	local p = part(name, size, cf, color, parent, material, reflectance)
 	p.Shape = Enum.PartType.Cylinder
 	return p
+end
+
+local function motorJoint(name, part0, part1)
+	local m = Instance.new("Motor6D")
+	m.Name = name
+	m.Part0 = part0
+	m.Part1 = part1
+	m.C0 = part0.CFrame:Inverse() * part1.CFrame
+	m.C1 = CFrame.new()
+	m.Parent = part1
+	return m
 end
 
 -- ── upgrade 1: afterburner ──────────────────────────────────────────────────
@@ -78,11 +109,13 @@ function CartUpgrades.attachAfterburner(cart: Model): Model?
 		return cart:FindFirstChild("Afterburner")
 	end
 
+	local C = paletteFor(cart)
 	local model = Instance.new("Model")
 	model.Name = "Afterburner"
 
 	local axisZ = CFrame.Angles(0, math.rad(90), 0)
-	local tank = cylinder("Tank", Vector3.new(1.2, 0.46, 0.46), axisZ, C.Frame, model)
+	local tank = cylinder("Tank", Vector3.new(1.2, 0.46, 0.46), axisZ, C.Frame, model,
+		Enum.Material.Metal, 0.35)
 	model.PrimaryPart = tank
 
 	cylinder("Nozzle", Vector3.new(0.26, 0.3, 0.3), CFrame.new(0, 0, 0.72) * axisZ, C.Grip, model)
@@ -92,6 +125,17 @@ function CartUpgrades.attachAfterburner(cart: Model): Model?
 	part("StrapFront", Vector3.new(0.58, 0.1, 0.1), CFrame.new(0, -0.2, -0.3), C.Grip, model)
 	part("StrapRear", Vector3.new(0.58, 0.1, 0.1), CFrame.new(0, -0.2, 0.3), C.Grip, model)
 
+	-- heat gauge: five Neon segments on top of the tank, lit by heat level.
+	-- Transparency is driven by the owner in updateFlames; the segments are
+	-- replicated geometry so the gauge exists for everyone.
+	local gauges = {}
+	for i = 1, 5 do
+		gauges[i] = part("HeatGauge" .. i, Vector3.new(0.36, 0.06, 0.08),
+			CFrame.new(0, 0.27, -0.26 + (i - 1) * 0.13), C.Accent, model,
+			Enum.Material.Neon, 0)
+		gauges[i].Transparency = 0.8
+	end
+
 	local mark = Instance.new("Attachment")
 	mark.Name = "NozzleAttach"
 	mark.CFrame = CFrame.new(0, 0, 0.88)
@@ -99,7 +143,9 @@ function CartUpgrades.attachAfterburner(cart: Model): Model?
 
 	CartMounts.attach(cart, "Mount_Top", model, CFrame.new(0, 0.28, 0))
 	cart:SetAttribute("Afterburner", true)
-	state[cart] = state[cart] or blankState()
+	local st = state[cart] or blankState()
+	st.gauges = gauges
+	state[cart] = st
 	return model
 end
 
@@ -114,10 +160,12 @@ function CartUpgrades.attachDriftThrusters(cart: Model)
 		return
 	end
 
+	local C = paletteFor(cart)
 	local function pod()
 		local model = Instance.new("Model")
 		model.Name = "DriftThruster"
-		local body = cylinder("PodBody", Vector3.new(0.46, 0.28, 0.28), CFrame.new(0.08, 0, 0), C.Frame, model)
+		local body = cylinder("PodBody", Vector3.new(0.46, 0.28, 0.28), CFrame.new(0.08, 0, 0), C.Frame, model,
+			Enum.Material.Metal, 0.3)
 		model.PrimaryPart = body
 		cylinder("PodNozzle", Vector3.new(0.16, 0.2, 0.2), CFrame.new(-0.2, 0, 0), C.Grip, model)
 		part("PodFin", Vector3.new(0.3, 0.24, 0.06), CFrame.new(0.08, 0.02, 0), C.Accent, model)
@@ -129,6 +177,134 @@ function CartUpgrades.attachDriftThrusters(cart: Model)
 	CartMounts.attach(cart, "Mount_Right", pod(), CFrame.Angles(0, math.pi, 0) * CFrame.new(0.02, 0, 0))
 	cart:SetAttribute("DriftThrusters", true)
 	state[cart] = state[cart] or blankState()
+end
+
+-- ── dressing: cargo load in the basket (Mount_Belt) ─────────────────────────
+-- A crate + groceries on their own Motor6D root ("CargoFlex" -- animated by
+-- CartWheels). Massless welded parts: pure visual weight, handling unchanged.
+function CartUpgrades.attachCargo(cart: Model)
+	if not (Cfg.Upgrades.Cargo and Cfg.Upgrades.Cargo.Enabled) then
+		return
+	end
+	if cart:GetAttribute("Cargo") then
+		return
+	end
+	local chassis = cart.PrimaryPart
+	local mount = CartMounts.getMount(cart, "Mount_Belt")
+	if not chassis or not mount then
+		return
+	end
+	local C = paletteFor(cart)
+	local model = Instance.new("Model")
+	model.Name = "Cargo"
+
+	local rootCF = mount.WorldCFrame * CFrame.new(0, 0.02, 0)
+	local root = Instance.new("Part")
+	root.Name = "CargoRoot"
+	root.Size = scaledSize(Vector3.new(0.2, 0.2, 0.2))
+	root.CFrame = rootCF
+	root.Transparency = 1
+	root.CanCollide = false
+	root.CanQuery = false
+	root.CanTouch = false
+	root.Massless = true
+	root.Parent = model
+	motorJoint("CargoFlex", chassis, root)
+
+	local function cargoPart(name, size, localCF, color, material)
+		local partInst = Instance.new("Part")
+		partInst.Name = name
+		partInst.Size = scaledSize(size)
+		partInst.CFrame = rootCF * (CFrame.new(localCF.Position * S) * (localCF - localCF.Position))
+		partInst.Color = color
+		partInst.Material = material or Enum.Material.SmoothPlastic
+		partInst.Anchored = false
+		partInst.CanCollide = false
+		partInst.CanQuery = false
+		partInst.CanTouch = false
+		partInst.Massless = true
+		partInst.TopSurface = Enum.SurfaceType.Smooth
+		partInst.BottomSurface = Enum.SurfaceType.Smooth
+		partInst.Parent = model
+		local w = Instance.new("WeldConstraint")
+		w.Part0 = root
+		w.Part1 = partInst
+		w.Parent = partInst
+		return partInst
+	end
+
+	cargoPart("Crate", Vector3.new(1.15, 0.72, 0.95), CFrame.new(0, 0.4, 0),
+		Color3.fromRGB(186, 150, 102), Enum.Material.Wood)
+	cargoPart("BagL", Vector3.new(0.48, 0.62, 0.36),
+		CFrame.new(-0.36, 1.0, -0.12) * CFrame.Angles(0, 0, 0.14),
+		Color3.fromRGB(238, 236, 228))
+	cargoPart("CerealBox", Vector3.new(0.52, 0.8, 0.24),
+		CFrame.new(0.34, 1.08, 0.16) * CFrame.Angles(-0.16, 0, 0), C.Accent)
+	cargoPart("MilkCarton", Vector3.new(0.32, 0.62, 0.32),
+		CFrame.new(0.02, 1.02, -0.3) * CFrame.Angles(0, 0.3, -0.1),
+		Color3.fromRGB(240, 244, 250))
+	cargoPart("Bottle", Vector3.new(0.3, 0.68, 0.3),
+		CFrame.new(-0.08, 1.05, 0.3) * CFrame.Angles(0, 0, 0.1),
+		Color3.fromRGB(72, 150, 96))
+
+	model.Parent = cart
+	cart:SetAttribute("Cargo", true)
+end
+
+-- ── dressing: front bumper guard (Mount_Front) ───────────────────────────────
+function CartUpgrades.attachBumperGuard(cart: Model)
+	if not (Cfg.Upgrades.BumperGuard and Cfg.Upgrades.BumperGuard.Enabled) then
+		return
+	end
+	if cart:GetAttribute("BumperGuard") then
+		return
+	end
+	local C = paletteFor(cart)
+	local model = Instance.new("Model")
+	model.Name = "BumperGuard"
+	part("GuardBar", Vector3.new(2.3, 0.15, 0.15), CFrame.new(0, 0, 0), C.Frame, model,
+		Enum.Material.Metal, 0.35)
+	for _, sx in ipairs({ -1, 1 }) do
+		part("GuardUpright", Vector3.new(0.12, 0.5, 0.12),
+			CFrame.new(sx * 0.85, -0.22, 0.08), C.Frame, model, Enum.Material.Metal, 0.3)
+		part("GuardCap", Vector3.new(0.2, 0.2, 0.2),
+			CFrame.new(sx * 1.15, 0, 0), C.Grip, model)
+	end
+	part("GuardStrip", Vector3.new(1.7, 0.09, 0.06), CFrame.new(0, 0, -0.11), C.Accent, model,
+		Enum.Material.Neon, 0)
+	CartMounts.attach(cart, "Mount_Front", model, CFrame.new(0, -0.05, -0.3))
+	cart:SetAttribute("BumperGuard", true)
+end
+
+-- ── dressing: handle bell + lamp (Mount_Handle) ──────────────────────────────
+function CartUpgrades.attachHandleGear(cart: Model)
+	if not (Cfg.Upgrades.HandleGear and Cfg.Upgrades.HandleGear.Enabled) then
+		return
+	end
+	if cart:GetAttribute("HandleGear") then
+		return
+	end
+	local C = paletteFor(cart)
+	local model = Instance.new("Model")
+	model.Name = "HandleGear"
+	part("BellBase", Vector3.new(0.16, 0.08, 0.16), CFrame.new(0.8, -0.05, 0), C.Grip, model)
+	cylinder("Bell", Vector3.new(0.15, 0.26, 0.26),
+		CFrame.new(0.8, 0.08, 0) * CFrame.Angles(0, 0, math.pi / 2), C.Hub, model,
+		Enum.Material.Metal, 0.5)
+	local lamp = part("Lamp", Vector3.new(0.34, 0.2, 0.18), CFrame.new(-0.85, 0.02, -0.05),
+		C.Grip, model)
+	part("LampFace", Vector3.new(0.26, 0.13, 0.05), CFrame.new(-0.85, 0.02, -0.16),
+		Color3.fromRGB(255, 240, 190), model, Enum.Material.Neon, 0)
+	local spot = Instance.new("SpotLight")
+	spot.Name = "LampBeam"
+	spot.Angle = 55
+	spot.Brightness = 1.1
+	spot.Range = 22
+	spot.Color = Color3.fromRGB(255, 238, 190)
+	spot.Face = Enum.NormalId.Front
+	spot.Parent = lamp
+	CartMounts.attach(cart, "Mount_Handle", model, CFrame.new(0, 0.2, 0))
+	cart:SetAttribute("HandleGear", true)
 end
 
 function CartUpgrades.hasAfterburner(cart: Model): boolean
@@ -143,6 +319,9 @@ end
 function CartUpgrades.installAll(cart: Model)
 	CartUpgrades.attachAfterburner(cart)
 	CartUpgrades.attachDriftThrusters(cart)
+	CartUpgrades.attachCargo(cart)
+	CartUpgrades.attachBumperGuard(cart)
+	CartUpgrades.attachHandleGear(cart)
 end
 
 -- ── heat / force ────────────────────────────────────────────────────────────
@@ -197,8 +376,11 @@ function CartUpgrades.step(cart: Model, dt: number, input: any): (Vector3, numbe
 			accel = accel + Vector3.new(0, 0, -A.Accel)
 			speedBonus = A.MaxSpeedBonus
 		end
-		st.firing = firing and accel.Magnitude > 0
+		st.firing = firing and accel.Z < 0
 		st.active = st.firing
+		-- replicated for other players' flame emitters (CartVFX reads these)
+		setCartAttr(cart, "BoostActive", st.firing)
+		setCartAttr(cart, "HeatBucket", math.floor(st.heat / 5))
 	else
 		st.firing = false
 		st.active = false
@@ -207,6 +389,7 @@ function CartUpgrades.step(cart: Model, dt: number, input: any): (Vector3, numbe
 
 	-- ── drift thrusters ────────────────────────────────────────────────────
 	st.thrusters = false
+	st.thrusterSide = 0
 	if D.Enabled and CartUpgrades.hasThrusters(cart) then
 		local slip = input.slip or 0
 		local speed = input.speed or 0
@@ -215,8 +398,18 @@ function CartUpgrades.step(cart: Model, dt: number, input: any): (Vector3, numbe
 			local dir = (slip >= 0) and 1 or -1
 			accel = accel + Vector3.new(dir * D.LateralAccel, 0, 0)
 			st.thrusters = true
+			st.thrusterSide = dir
+			-- a sideways force through the centre only slides the whole cart;
+			-- a small yaw kick is what actually rotates the tail out. The
+			-- AlignOrientation still wins overall, this just feeds the slide.
+			local chassis = cart.PrimaryPart
+			if chassis then
+				chassis.AssemblyAngularVelocity = chassis.AssemblyAngularVelocity
+					+ chassis.CFrame.UpVector * (-dir * 0.16 * dt)
+			end
 		end
 	end
+	setCartAttr(cart, "ThrusterSide", st.thrusterSide)
 
 	return accel, speedBonus
 end
@@ -312,6 +505,13 @@ function CartUpgrades.updateFlames(cart: Model, dt: number)
 		local e = boostAtt:FindFirstChild("BoostFlame")
 		local light = boostAtt:FindFirstChild("BoostLight")
 		local firing = st.firing and st.locked <= 0 or false
+		if st.gauges then
+			for gi, gauge in ipairs(st.gauges) do
+				if gauge and gauge.Parent then
+					gauge.Transparency = (gi / 5 <= math.clamp(st.heat / 100, 0, 1)) and 0 or 0.8
+				end
+			end
+		end
 		if e then
 			e.Enabled = firing
 			e.Rate = firing and 220 or 0
@@ -334,14 +534,18 @@ function CartUpgrades.updateFlames(cart: Model, dt: number)
 		end
 	end
 
-	-- thrusters
+	-- thrusters: only the pod that is actually pushing fires. dir > 0 means
+	-- accel toward +X, so the LEFT pod (at -X) does the pushing.
 	for _, suffix in ipairs({ "L", "R" }) do
 		local att = chassis:FindFirstChild("ThrusterFlameAttach" .. suffix)
 		if att then
 			local e = att:FindFirstChild("ThrusterFlame" .. suffix)
 			if e then
-				e.Enabled = st.thrusters == true
-				e.Rate = st.thrusters and 130 or 0
+				local side = st.thrusterSide or 0
+				local firingSide = (suffix == "L" and side > 0) or (suffix == "R" and side < 0)
+				local on = st.thrusters == true and firingSide
+				e.Enabled = on
+				e.Rate = on and 130 or 0
 			end
 		end
 	end

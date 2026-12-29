@@ -14,7 +14,10 @@
 	costs you silence and one warning line, never a broken game. Swap in your own
 	uploads and the whole thing works unchanged.
 
-	Local only, and only for the cart you own.
+	v0.7: the loop beds (Roll/Drift/Boost/Wind/Impact/Bell) are created by the
+	server on each cart so they spatialise for OTHER players too; this script
+	finds and drives them, falling back to local sounds on carts built without
+	them. Land/Score stay owner-local (they are feedback for your own tricks).
 ]]
 
 local Players = game:GetService("Players")
@@ -49,7 +52,18 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 	end
 	if input.KeyCode == Enum.KeyCode.M then
 		muted = not muted
+		local st = DriveState.state
+		if st then
+			st.muted = muted
+		end
 		print("[CartAudio] " .. (muted and "muted" or "unmuted"))
+	elseif input.KeyCode == Enum.KeyCode.H then
+		-- bell on the handle gear (Mount_Handle)
+		if sounds.bell then
+			sounds.bell.Volume = A.Bell.Volume * masterVol()
+			sounds.bell.PlaybackSpeed = A.Bell.PitchMin
+			sounds.bell:Play()
+		end
 	end
 end)
 
@@ -93,8 +107,10 @@ local function bindTo(cart: Model)
 	if not chassis then
 		return
 	end
-	for _, s in pairs(sounds) do
-		if s then
+	-- destroy only sounds THIS client created; server-created (replicated)
+	-- sounds are adopted so other players hear the same cart.
+	for name, s in pairs(sounds) do
+		if s and s.Parent and not s:GetAttribute("ReplicatedAudio") then
 			pcall(function()
 				s:Destroy()
 			end)
@@ -102,9 +118,20 @@ local function bindTo(cart: Model)
 	end
 	table.clear(sounds)
 
-	sounds.roll = makeSound("Roll", chassis, A.Roll, true)
-	sounds.drift = makeSound("Drift", chassis, A.Drift, true)
-	sounds.boost = makeSound("Boost", chassis, A.Boost, true)
+	local function adoptOrMake(key, instName, cfg, looped)
+		local existing = chassis:FindFirstChild(instName)
+		if existing and existing:IsA("Sound") then
+			sounds[key] = existing
+		else
+			sounds[key] = makeSound(instName, chassis, cfg, looped)
+		end
+	end
+	adoptOrMake("roll", "Roll", A.Roll, true)
+	adoptOrMake("drift", "Drift", A.Drift, true)
+	adoptOrMake("boost", "Boost", A.Boost, true)
+	adoptOrMake("wind", "Wind", A.Wind, true)
+	adoptOrMake("impact", "Impact", A.Impact, false)
+	adoptOrMake("bell", "Bell", A.Bell, false)
 	sounds.land = makeSound("Land", chassis, A.Land, false)
 	sounds.score = makeSound("Score", chassis, A.Score, false)
 
@@ -163,6 +190,7 @@ end)
 local prevVy = 0
 local prevGrounded = true
 local lastPopupId = 0
+local lastImpactId = 0
 
 RunService.RenderStepped:Connect(function(dt)
 	local d = DriveState.state or _G.CartDriveState
@@ -209,12 +237,34 @@ RunService.RenderStepped:Connect(function(dt)
 	prevGrounded = grounded
 	prevVy = vel.Y
 
-	-- score blip
+	-- wind layer at high speed
+	if A.Wind then
+		local windT = math.clamp((speed - A.Wind.MinSpeed) / (A.Wind.MaxSpeed - A.Wind.MinSpeed), 0, 1)
+		setLoop(sounds.wind, true, A.Wind.Volume * windT ^ 1.2,
+			lerp(A.Wind.PitchMin, A.Wind.PitchMax, windT))
+	end
+
+	-- collision clatter (CartDrive sets impactId/impactStrength on Touched)
+	local impactId = d.impactId or 0
+	if impactId ~= lastImpactId then
+		lastImpactId = impactId
+		if sounds.impact and impactId > 0 then
+			local strength = math.clamp(d.impactStrength or 0.5, 0.1, 1)
+			playOnce(sounds.impact, A.Impact.Volume * strength,
+				lerp(A.Impact.PitchMax, A.Impact.PitchMin, strength))
+		end
+	end
+
+	-- score blip: pitch climbs a ladder with multiplier/chain (was random)
 	if d.popup and d.popup.id ~= lastPopupId then
 		lastPopupId = d.popup.id
 		if d.popup.text ~= "" and d.popup.text ~= "RESET" then
+			local ladder = 1 + ((d.multiplier or 1) - 1) * 0.11 + (d.driftCombo or 0) * 0.04
+			if string.sub(d.popup.text, 1, 4) == "LOOP" then
+				ladder = ladder * 1.25
+			end
 			playOnce(sounds.score, A.Score.Volume,
-				math.random() * (A.Score.PitchMax - A.Score.PitchMin) + A.Score.PitchMin)
+				math.clamp(ladder * A.Score.PitchMin, A.Score.PitchMin, A.Score.PitchMax + 0.4))
 		end
 	end
 end)
