@@ -129,6 +129,9 @@ UserInputService.InputEnded:Connect(function(inputObj)
 end)
 
 -- ── buttons ─────────────────────────────────────────────────────────────────
+-- analog PUSH: how high on the button the finger lands sets throttle depth
+local pushStrength = 0.65
+
 local function makeButton(name, text, size, position, color): () -> boolean
 	local btn = round(Instance.new("TextButton"))
 	btn.Name = name
@@ -151,11 +154,22 @@ local function makeButton(name, text, size, position, color): () -> boolean
 		heldBy = inputObj
 		btn.BackgroundTransparency = 0.08
 		InputRelay.active = true
+		if name == "Push" and inputObj.Position then
+			local ap = btn.AbsolutePosition
+			local asize = btn.AbsoluteSize
+			if asize.Y > 1 then
+				local fracY = math.clamp((inputObj.Position.Y - ap.Y) / asize.Y, 0, 1)
+				pushStrength = 0.45 + 0.55 * (1 - fracY)
+			end
+		end
 	end
 
 	local function release()
 		heldBy = nil
 		btn.BackgroundTransparency = 0.38
+		if name == "Push" then
+			pushStrength = 0.65
+		end
 	end
 
 	btn.InputBegan:Connect(function(inputObj)
@@ -213,7 +227,7 @@ end
 
 -- ── pump the relay every frame ──────────────────────────────────────────────
 RunService.RenderStepped:Connect(function()
-	InputRelay.throttle = pushHeld() and 1 or 0
+	InputRelay.throttle = pushHeld() and pushStrength or 0
 	InputRelay.brake = brakeHeld() and 1 or 0
 	InputRelay.drift = driftHeld()
 	InputRelay.boost = boostHeld()

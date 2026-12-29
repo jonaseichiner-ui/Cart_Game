@@ -80,7 +80,7 @@ There are **no images** in this repository. Renders are generated on demand by
 
 | | |
 |---|---|
-| Version | 0.6.4 (`CartConfig.Version`) |
-| Place contents | 109 parts, 17 scripts, 5 folders, ~247 KB |
+| Version | 0.7.0 (`CartConfig.Version`) |
+| Place contents | 231 parts, 17 scripts, 5 folders, ~433 KB |
 | Engine | Roblox / Luau, `--!nonstrict`, R15 · R6 · Rthro |
 | License | MIT |

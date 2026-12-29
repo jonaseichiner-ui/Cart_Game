@@ -49,7 +49,9 @@ def part_json(item):
         "BottomSurface": "Smooth",
     }
     if not item["collide"]:
-        props["CanQuery"] = False
+        # gameplay zones (boost pads, oil, delivery...) stay queryable so
+        # CartDrive's overlap scans can find them; pure decoration does not.
+        props["CanQuery"] = bool(item.get("query", False))
         props["CanTouch"] = False
     return {"Name": item["name"], "ClassName": "Part", "Properties": props}
 
@@ -102,13 +104,65 @@ def main():
         "Children": [part_json(p) for p in ramps],
     })
 
+    lighting_tree = {
+        "$className": "Lighting",
+        "$properties": {
+            "Ambient": [0.36, 0.38, 0.44],
+            "OutdoorAmbient": [0.46, 0.48, 0.55],
+            "Brightness": 2.2,
+            "ClockTime": 16.8,
+            "GlobalShadows": True,
+            "EnvironmentDiffuseScale": 0.5,
+            "EnvironmentSpecularScale": 0.55,
+            "FogEnd": 650,
+        },
+        "Sky": {
+            "$className": "Sky",
+            "CelestialBodiesShown": True,
+            "MoonAngularSize": 8,
+            "StarCount": 3000,
+        },
+        "Atmosphere": {
+            "$className": "Atmosphere",
+            "Density": 0.3,
+            "Offset": 0.25,
+            "Color": [0.75, 0.82, 0.95],
+            "Glare": 0.15,
+            "Haze": 1.2,
+        },
+        "BloomEffect": {
+            "$className": "BloomEffect",
+            "Intensity": 0.35,
+            "Size": 18,
+            "Threshold": 0.9,
+        },
+        "ColorCorrectionEffect": {
+            "$className": "ColorCorrectionEffect",
+            "Brightness": 0.02,
+            "Contrast": 0.06,
+            "Saturation": 0.1,
+            "TintColor": [1, 0.98, 0.94],
+        },
+        "SunRaysEffect": {
+            "$className": "SunRaysEffect",
+            "Intensity": 0.07,
+            "Spread": 0.75,
+        },
+    }
+
     project = {
         "name": "CartGame",
         "tree": {
             "$className": "DataModel",
             "Workspace": {
                 "$className": "Workspace",
-                "$properties": {"FilteringEnabled": True, "Gravity": 196.2},
+                "$properties": {
+                    "FilteringEnabled": True,
+                    "Gravity": 196.2,
+                    "StreamingEnabled": True,
+                    "StreamingMinRadius": 128,
+                    "StreamingTargetRadius": 256,
+                },
                 "Baseplate": {"$path": "models/Baseplate.model.json"},
                 "SpawnLocation": {"$path": "models/SpawnLocation.model.json"},
                 "Ramps": {"$path": "models/Ramps.model.json"},
@@ -130,19 +184,7 @@ def main():
                     "CartGame": {"$path": "src/client"},
                 },
             },
-            "Lighting": {
-                "$className": "Lighting",
-                "$properties": {
-                    "Ambient": [0.36, 0.38, 0.44],
-                    "OutdoorAmbient": [0.46, 0.48, 0.55],
-                    "Brightness": 2.2,
-                    "ClockTime": 15.5,
-                    "GlobalShadows": True,
-                    "EnvironmentDiffuseScale": 0.35,
-                    "EnvironmentSpecularScale": 0.4,
-                    "FogEnd": 800,
-                },
-            },
+            "Lighting": lighting_tree,
         },
     }
     # paths in a Rojo project are relative to the project file -> it lives in .build/

@@ -13,6 +13,75 @@ All notable changes to CartGame, newest first. The authoritative version string 
   `.build/`, `docs/renders/`, `__pycache__/` etc. were never in effect), and created
   `docs/renders/` for generated renders.
 
+## v0.7.0 — materials, zones, persistence and a dressed arena
+
+The presentation + content pass. Physics core (one collider, measured coupling)
+is unchanged; everything new hangs off the existing seams.
+
+**Look**
+- Materials by role (`CartRig`): basket/frame are now `Metal`, tyres/grips
+  `Rubber`, reflectors/gauge `Neon` — was `SmoothPlastic` everywhere. Themes
+  stay colour-only in the Python renders; judge materials in Studio.
+- Lighting grade in `default.project.json` **and** `tools/build_place.py`
+  (they must stay in sync): `Sky`, `Atmosphere`, `BloomEffect`,
+  `ColorCorrectionEffect`, `SunRaysEffect`, golden-hour `ClockTime` 16.8,
+  `Workspace.StreamingEnabled`.
+- Cart v2 silhouette: tapered basket (sides slope out, front slopes forward),
+  thick rolled top rim, diagonal side braces, framed front loading gate with
+  latch, ribbed handle grip, rear `Neon` reflectors, printed `CART-01` handle
+  plate (`SurfaceGui`), bright wheel marker dots so spin reads at speed.
+- The visual basket hangs off a `BasketFlex` Motor6D: it lags under accel/
+  braking, rattles with speed and boings on landings (Transform-only, the
+  collider/physics are untouched). Cargo on `Mount_Belt` jiggles on its own
+  `CargoFlex` spring.
+- Casters got a real trail: the wheel sits `CasterTrail` behind its swivel
+  pivot, and `CartWheels` now simulates angle+spin **per caster** from each
+  wheel's own patch velocity (incl. the yaw term), with high-speed shimmy.
+
+**Feel & systems**
+- Drift initiation: tapping drift applies a yaw kick + lateral impulse and
+  sheds 30% thrust; keyboard steer/pedals are ramp-smoothed (brakes bite fast).
+- Ground probe: centre ray + 4 corner rays, averaged normal, reports surface.
+- Surface zones via overlap scans: `BoostPad` (loop run-up), `OilSlick`
+  (grip x0.35), `GravelPatch`, `MudPatch`, `DeliveryPad` (stop with cargo =
+  points). Zone parts stay `CanQuery` in the built place (`build_place.py`
+  honours a per-item `query` flag).
+- Impacts: `Chassis.Touched` (debounced) -> shake, spark burst, CLANG popup;
+  knocking a traffic cone or bumping another cart scores.
+- Loop completion detector -> `LOOP +500` style banked points.
+- Camera: boost FOV punch, velocity look-ahead yaw, surface roll-follow
+  (35%), wall pull-in, boost-pad chevron pulse. `T` toggles shake.
+
+**Animation & audio**
+- `CartConfig.Coupling.Animations` is actually read now: custom clips win,
+  then the avatar's own `run`/`idle`/`fall`, then built-ins. Push stands idle
+  at the handle instead of running on the spot; braking braces back; landings
+  dip procedurally; HANG picks accel/left/right variants by slip. (No clips
+  are shipped -- the slots are wired for your uploads.)
+- Audio: `Wind` and `Impact` layers, bell (`H`), score pitch laddered by
+  multiplier instead of random, mute mirrored to the HUD. Roll/Drift/Boost/
+  Wind/Impact/Bell sounds are now created by the server per cart so other
+  players hear your cart; `CartAudio` adopts them. IDs are still stock
+  placeholders -- the mix logic is the deliverable.
+- Flames for everyone: `CartVFX` builds flame emitters for every cart on
+  every client and drives them from replicated `BoostActive` /
+  `ThrusterSide` / `HeatBucket` attributes. Only the firing-side thruster
+  pod lights, and thrusters now add a small yaw kick. Afterburner gained a
+  5-segment Neon heat gauge.
+
+**Arena & meta**
+- Landing slopes behind both ramps, perimeter walls at +-200, a storefront
+  with a block-letter CART sign, bollards, parking lines, lamp posts, voxel
+  trees, boost pads on the loop run-up, oil/gravel/mud zones, DeliveryPad.
+- Six server-owned knockable traffic cones on the spawn line (auto-reset
+  when punted far/flat) -- `CONE +50`.
+- Persistence: best score + chosen theme in a DataStore (pcall-safe),
+  `leaderstats` Points/Best, player `BestScore` attribute. `G` cycles your
+  cart theme (Classic/Neon/MallCop); the server validates, recolours
+  (replicated) and saves. Rusty is never assigned automatically.
+- HUD teaches: BEST readout, combo-window timer bar, top-down slip indicator
+  (cart vs velocity arrows), mute indicator, responsive UIScale.
+
 ## v0.6.4 — bugfix pass (mounts, resets, touch, coupling, honest CI)
 
 - **Upgrades attach again.** `CartMounts.getMount` prepended `Mount_` to names that

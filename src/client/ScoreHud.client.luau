@@ -32,6 +32,10 @@ gui.IgnoreGuiInset = true
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = playerGui
 
+-- responsive scale: fixed-pixel layout shrinks on small screens (v0.7)
+local uiScale = Instance.new("UIScale")
+uiScale.Parent = gui
+
 -- ── Score ────────────────────────────────────────────────────────────────────
 local scoreLabel = Instance.new("TextLabel")
 scoreLabel.Name = "Score"
@@ -56,6 +60,35 @@ scoreShadow.ZIndex = scoreLabel.ZIndex - 1
 scoreShadow.Position = UDim2.new(0.5, 2, 0, 14)
 scoreShadow.Parent = gui
 
+local bestLabel = Instance.new("TextLabel")
+bestLabel.Name = "Best"
+bestLabel.AnchorPoint = Vector2.new(0.5, 0)
+bestLabel.Position = UDim2.new(0.5, 0, 0, 72)
+bestLabel.Size = UDim2.new(0, 300, 0, 20)
+bestLabel.BackgroundTransparency = 1
+bestLabel.Font = Enum.Font.GothamBold
+bestLabel.TextSize = 15
+bestLabel.TextColor3 = DIM
+bestLabel.TextStrokeTransparency = 0.5
+bestLabel.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+bestLabel.Text = ""
+bestLabel.Visible = false
+bestLabel.Parent = gui
+
+local mutedLabel = Instance.new("TextLabel")
+mutedLabel.Name = "Muted"
+mutedLabel.AnchorPoint = Vector2.new(1, 1)
+mutedLabel.Position = UDim2.new(1, -16, 1, -42)
+mutedLabel.Size = UDim2.new(0, 180, 0, 20)
+mutedLabel.BackgroundTransparency = 1
+mutedLabel.Font = Enum.Font.GothamBold
+mutedLabel.TextSize = 14
+mutedLabel.TextColor3 = ACCENT
+mutedLabel.TextXAlignment = Enum.TextXAlignment.Right
+mutedLabel.Text = "MUTED (M)"
+mutedLabel.Visible = false
+mutedLabel.Parent = gui
+
 -- ── Multiplier pill ──────────────────────────────────────────────────────────
 local multiPill = Instance.new("TextLabel")
 multiPill.Name = "Multiplier"
@@ -75,11 +108,62 @@ local pillCorner = Instance.new("UICorner")
 pillCorner.CornerRadius = UDim.new(0, 15)
 pillCorner.Parent = multiPill
 
+-- combo window timer (the draining window before a drift banks) (v0.7)
+local timerBg = Instance.new("Frame")
+timerBg.Name = "ComboTimerBg"
+timerBg.AnchorPoint = Vector2.new(0.5, 0)
+timerBg.Position = UDim2.new(0.5, 0, 0, 108)
+timerBg.Size = UDim2.new(0, 170, 0, 5)
+timerBg.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+timerBg.BackgroundTransparency = 0.55
+timerBg.BorderSizePixel = 0
+timerBg.Visible = false
+timerBg.Parent = gui
+local timerCorner = Instance.new("UICorner")
+timerCorner.CornerRadius = UDim.new(1, 0)
+timerCorner.Parent = timerBg
+local timerFill = Instance.new("Frame")
+timerFill.Name = "Fill"
+timerFill.Size = UDim2.new(1, 0, 1, 0)
+timerFill.BackgroundColor3 = Color3.fromRGB(255, 236, 120)
+timerFill.BorderSizePixel = 0
+timerFill.Parent = timerBg
+
+-- slip indicator: cart heading vs velocity direction, top-down (v0.7)
+local slipBox = Instance.new("Frame")
+slipBox.Name = "SlipIndicator"
+slipBox.AnchorPoint = Vector2.new(0.5, 0)
+slipBox.Position = UDim2.new(0.5, 200, 0, 104)
+slipBox.Size = UDim2.new(0, 78, 0, 46)
+slipBox.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+slipBox.BackgroundTransparency = 0.45
+slipBox.BorderSizePixel = 0
+slipBox.Parent = gui
+local slipCorner = Instance.new("UICorner")
+slipCorner.CornerRadius = UDim.new(0, 8)
+slipCorner.Parent = slipBox
+local function slipArrow(name, color)
+	local lbl = Instance.new("TextLabel")
+	lbl.Name = name
+	lbl.AnchorPoint = Vector2.new(0.5, 0.5)
+	lbl.Position = UDim2.new(0.5, 0, 0.5, 0)
+	lbl.Size = UDim2.new(0, 40, 0, 30)
+	lbl.BackgroundTransparency = 1
+	lbl.Font = FONT
+	lbl.TextSize = 22
+	lbl.TextColor3 = color
+	lbl.Text = "▲"
+	lbl.Parent = slipBox
+	return lbl
+end
+local velArrow = slipArrow("VelArrow", ACCENT)
+local cartArrow = slipArrow("CartArrow", INK)
+
 -- ── Live drift meter ─────────────────────────────────────────────────────────
 local meterBg = Instance.new("Frame")
 meterBg.Name = "DriftMeterBg"
 meterBg.AnchorPoint = Vector2.new(0.5, 0)
-meterBg.Position = UDim2.new(0.5, 0, 0, 110)
+meterBg.Position = UDim2.new(0.5, 0, 0, 118)
 meterBg.Size = UDim2.new(0, 240, 0, 8)
 meterBg.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
 meterBg.BackgroundTransparency = 0.55
@@ -100,7 +184,7 @@ meterFill.Parent = meterBg
 local heatBg = Instance.new("Frame")
 heatBg.Name = "HeatMeterBg"
 heatBg.AnchorPoint = Vector2.new(0.5, 0)
-heatBg.Position = UDim2.new(0.5, 0, 0, 126)
+heatBg.Position = UDim2.new(0.5, 0, 0, 134)
 heatBg.Size = UDim2.new(0, 240, 0, 6)
 heatBg.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
 heatBg.BackgroundTransparency = 0.55
@@ -121,7 +205,7 @@ heatFill.Parent = heatBg
 local boostLabel = Instance.new("TextLabel")
 boostLabel.Name = "BoostLabel"
 boostLabel.AnchorPoint = Vector2.new(0.5, 0)
-boostLabel.Position = UDim2.new(0.5, 0, 0, 134)
+boostLabel.Position = UDim2.new(0.5, 0, 0, 142)
 boostLabel.Size = UDim2.new(0, 240, 0, 16)
 boostLabel.BackgroundTransparency = 1
 boostLabel.Font = Enum.Font.GothamBold
@@ -176,18 +260,86 @@ hint.Font = Enum.Font.GothamMedium
 hint.TextSize = 15
 hint.TextColor3 = DIM
 hint.TextXAlignment = Enum.TextXAlignment.Left
-hint.Text = "W push  ·  A D steer  ·  SHIFT drift  ·  E boost  ·  R reset  ·  F3 debug"
+hint.Text = "W push  ·  A D steer  ·  SHIFT drift  ·  E boost  ·  R reset  ·  G theme  ·  T shake  ·  M mute"
 hint.Parent = gui
+
+-- ── session toggles: T camera shake, G cart theme (v0.7) ───────────────────
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local metaRemoteHud = nil
+task.spawn(function()
+	metaRemoteHud = ReplicatedStorage:WaitForChild("CartMeta", 15)
+end)
+
+local THEME_CYCLE = { "Neon", "MallCop", "Classic" }
+local function applyThemeLocal(cart, themeName)
+	local palettes = CartConfig.Rig.Themes or {}
+	local current = cart:GetAttribute("Theme") or "Classic"
+	local source = palettes[current] or palettes.Classic
+	local target = palettes[themeName]
+	if not source or not target then
+		return
+	end
+	for _, d in ipairs(cart:GetDescendants()) do
+		if d:IsA("BasePart") then
+			for key, sourceColor in pairs(source) do
+				if d.Color == sourceColor and target[key] then
+					d.Color = target[key]
+					break
+				end
+			end
+		end
+	end
+	cart:SetAttribute("Theme", themeName)
+end
+
+UserInputService.InputBegan:Connect(function(inputObj, processed)
+	if processed then
+		return
+	end
+	local d = DriveState.state or _G.CartDriveState
+	if inputObj.KeyCode == Enum.KeyCode.T then
+		if d then
+			d.cameraShakeEnabled = not (d.cameraShakeEnabled ~= false)
+			spawnPopup(d.cameraShakeEnabled and "SHAKE ON" or "SHAKE OFF")
+		end
+	elseif inputObj.KeyCode == CartConfig.Features.ThemeKey then
+		if d and d.cart then
+			local current = d.cart:GetAttribute("Theme") or "Classic"
+			local idx = 0
+			for i, name in ipairs(THEME_CYCLE) do
+				if name == current then
+					idx = i
+				end
+			end
+			local nextTheme = THEME_CYCLE[(idx % #THEME_CYCLE) + 1]
+			applyThemeLocal(d.cart, nextTheme)
+			spawnPopup("THEME " .. string.upper(nextTheme))
+			if metaRemoteHud then
+				metaRemoteHud:FireServer({ kind = "theme", theme = nextTheme })
+			end
+		end
+	end
+end)
 
 -- ── Update loop ──────────────────────────────────────────────────────────────
 local shownScore = 0
 local lastPopupId = 0
 local lastText = ""
+local lastBestText = ""
 
 RunService.RenderStepped:Connect(function(dt)
 	local d = DriveState.state or _G.CartDriveState
 	if not d then
 		return
+	end
+
+	-- responsive scale for this screen
+	do
+		local absSize = gui.AbsoluteSize
+		if absSize.X > 40 and absSize.Y > 40 then
+			uiScale.Scale = math.clamp(math.min(absSize.X / 900, absSize.Y / 520), 0.55, 1.05)
+		end
 	end
 
 	shownScore = shownScore + (d.score - shownScore) * math.clamp(dt * 9, 0, 1)
@@ -209,6 +361,25 @@ RunService.RenderStepped:Connect(function(dt)
 	else
 		multiPill.Visible = false
 	end
+
+	-- best score + mute state
+	local bestText = (d.bestScore or 0) > 0 and ("BEST " .. tostring(math.floor(d.bestScore))) or ""
+	if bestText ~= lastBestText then
+		lastBestText = bestText
+		bestLabel.Text = bestText
+		bestLabel.Visible = bestText ~= ""
+	end
+	mutedLabel.Visible = d.muted == true
+
+	-- combo timer + slip indicator
+	if (d.driftScore or 0) > 0 then
+		timerBg.Visible = true
+		timerFill.Size = UDim2.new(math.clamp((d.comboTimer or 0) / S.ComboWindow, 0, 1), 0, 1, 0)
+	else
+		timerBg.Visible = false
+	end
+	velArrow.Rotation = math.clamp(-math.deg(d.slip or 0) * 0.7, -55, 55)
+	slipBox.Visible = math.abs(d.slip or 0) > 0.03
 
 	-- drift meter
 	local fill = math.clamp((d.driftScore or 0) / S.BankThreshold, 0, 1)

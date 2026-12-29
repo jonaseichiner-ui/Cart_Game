@@ -34,6 +34,17 @@ COL = dict(
     loop=(88, 96, 110),
     loop_top=(226, 58, 62),
     strip=(58, 62, 70),
+    wall=(52, 56, 64),
+    white=(228, 232, 238),
+    trunk=(110, 82, 58),
+    leaf=(84, 134, 76),
+    leaf_dark=(58, 104, 54),
+    gravel=(168, 152, 120),
+    mud=(96, 74, 52),
+    oil=(16, 18, 24),
+    boost=(80, 190, 255),
+    facade=(196, 198, 204),
+    sign=(226, 58, 62),
 )
 
 # ── the loop ────────────────────────────────────────────────────────────────
@@ -111,7 +122,7 @@ def loop_track(cx=LOOP_X, cz=LOOP_Z, radius=LOOP_R, width=LOOP_WIDTH, thick=LOOP
         body = Part(f"Loop{i + 1:02d}", (width, thick, chord), (x, y, z),
                     rot=rot, color=COL["loop"])
         items.append({"name": f"Loop{i + 1:02d}", "part": body, "collide": True,
-                      "material": "Slate", "group": "loop"})
+                      "material": "Metal", "group": "loop"})
 
         stripe = Part(f"LoopTop{i + 1:02d}", (width * 0.94, 0.1, chord * 0.9),
                       np.asarray((x, y, z)) + norm * (-(thick * 0.5) - 0.05),
@@ -125,9 +136,9 @@ def build():
     """Returns a list of dicts: {name, part(geom.Part), can_collide, material, group}."""
     items = []
 
-    def add(name, part, group, collide=True, material="Slate"):
+    def add(name, part, group, collide=True, material="Slate", query=False):
         items.append({"name": name, "part": part, "collide": collide,
-                      "material": material, "group": group})
+                      "material": material, "group": group, "query": query})
 
     # ── Baseplate (Roblox's own, 1024 x 20 x 1024 at y = -10) ───────────────
     add("Baseplate", Part("Baseplate", BASE_SIZE, (0, -10, 0), color=COL["ground"]),
@@ -145,12 +156,21 @@ def build():
 
     # ── Two ramps, side by side, both facing -Z (big left, small right) ─────
     body, stripe, _top = ramp((BIG["x"], 0, RAMP_Z), 0, BIG["pitch"], BIG["width"], BIG["length"])
-    add("BigRamp", body, "ramp")
+    add("BigRamp", body, "ramp", True, "Metal")
     add("BigRampTop", stripe, "ramp", False, "SmoothPlastic")
 
     body, stripe, _top = ramp((SMALL["x"], 0, RAMP_Z), 0, SMALL["pitch"], SMALL["width"], SMALL["length"])
-    add("SmallRamp", body, "ramp")
+    add("SmallRamp", body, "ramp", True, "Metal")
     add("SmallRampTop", stripe, "ramp", False, "SmoothPlastic")
+
+    # landing slopes behind each ramp (v0.7): yaw 180 = climbs toward +Z, so
+    # its high edge faces the incoming flight and it descends along -Z.
+    body, stripe, _top = ramp((BIG["x"], 0, -88), 180, 20, BIG["width"], 45)
+    add("BigRampLanding", body, "ramp", True, "Metal")
+    add("BigRampLandingTop", stripe, "ramp", False, "SmoothPlastic")
+    body, stripe, _top = ramp((SMALL["x"], 0, -48), 180, 15, SMALL["width"], 24)
+    add("SmallRampLanding", body, "ramp", True, "Metal")
+    add("SmallRampLandingTop", stripe, "ramp", False, "SmoothPlastic")
 
     # ── The loop ────────────────────────────────────────────────────────────
     items.extend(loop_track())
@@ -158,6 +178,97 @@ def build():
     # painted approach strip on the ground, so the entry line is obvious
     add("LoopRun", Part("LoopRun", (9, 0.12, 96), (LOOP_X, 0.06, LOOP_Z + 50),
                         color=COL["strip"]), "strip", False, "SmoothPlastic")
+
+    # ── gameplay zones (CartDrive overlap-scans these by name) ──────────────
+    add("BoostPad1", Part("BoostPad1", (7, 0.18, 12), (LOOP_X, 0.16, -2),
+                          color=COL["boost"]), "zone", False, "Neon", query=True)
+    add("BoostPad2", Part("BoostPad2", (7, 0.18, 12), (LOOP_X, 0.16, -44),
+                          color=COL["boost"]), "zone", False, "Neon", query=True)
+    add("OilSlick", Part("OilSlick", (20, 0.12, 13), (-42, 0.14, 34),
+                         color=COL["oil"]), "zone", False, "SmoothPlastic", query=True)
+    add("GravelPatch", Part("GravelPatch", (28, 0.12, 16), (72, 0.13, 24),
+                            color=COL["gravel"]), "zone", False, "Concrete", query=True)
+    add("MudPatch", Part("MudPatch", (26, 0.12, 18), (-72, 0.13, -38),
+                         color=COL["mud"]), "zone", False, "Grass", query=True)
+    add("DeliveryPad", Part("DeliveryPad", (16, 0.18, 16), (0, 0.15, 112),
+                            color=COL["accent"]), "zone", False, "SmoothPlastic", query=True)
+
+    # ── perimeter walls at +-200 (the playfield boundary) ───────────────────
+    B = 200.0
+    for nm, size, pos in (
+        ("WallN", (2 * B + 4, 12, 3), (0, 6, -B)),
+        ("WallS", (2 * B + 4, 12, 3), (0, 6, B)),
+        ("WallE", (3, 12, 2 * B + 4), (B, 6, 0)),
+        ("WallW", (3, 12, 2 * B + 4), (-B, 6, 0)),
+    ):
+        add(nm, Part(nm, size, pos, color=COL["wall"]), "walls", True, "Concrete")
+        stripe_size = (size[0] + 0.2, 0.5, size[2] + 0.2)
+        add(nm + "Top", Part(nm + "Top", stripe_size, (pos[0], 12.3, pos[2]),
+                             color=COL["accent"]), "walls", False, "SmoothPlastic")
+
+    # ── storefront backdrop with a block-letter CART sign ────────────────────
+    add("Storefront", Part("Storefront", (130, 22, 4), (0, 11, 145),
+                           color=COL["facade"]), "dressing", True, "Concrete")
+    add("StorefrontRoof", Part("StorefrontRoof", (134, 2, 6), (0, 23, 145),
+                               color=COL["pad"]), "dressing", True, "Concrete")
+    add("SignBoard", Part("SignBoard", (64, 7, 1), (0, 18, 142),
+                          color=COL["sign"]), "dressing", False, "SmoothPlastic")
+    _letters = {
+        "C": ("###", "#..", "#..", "#..", "###"),
+        "A": (".#.", "#.#", "###", "#.#", "#.#"),
+        "R": ("##.", "#.#", "##.", "#.#", "#.#"),
+        "T": ("###", ".#.", ".#.", ".#.", ".#."),
+    }
+    _px, _py, _step = 1.15, 1.15, 1.35
+    _start_x = -((4 * 3 + 3) * _step) / 2 + _step / 2
+    for li, ch in enumerate("CART"):
+        for row, line in enumerate(_letters[ch]):
+            for col, cell in enumerate(line):
+                if cell == "#":
+                    lx = _start_x + (li * 4 + col) * _step
+                    ly = 21.2 - row * _step
+                    add(f"Sign_{ch}{row}{col}", Part(f"Sign_{ch}{row}{col}",
+                        (_px, _py, 0.5), (lx, ly, 141.2), color=COL["white"]),
+                        "dressing", False, "Neon")
+
+    # bollards in front of the storefront
+    for i in range(9):
+        x = -54 + i * 13.5
+        add(f"Bollard{i+1}", Part(f"Bollard{i+1}", (1.1, 3.2, 1.1), (x, 1.6, 133),
+                                  color=COL["accent"]), "dressing", True, "SmoothPlastic")
+
+    # parking bay lines, west and east of the plaza
+    for xi in range(7):
+        add(f"ParkingLineW{xi+1}", Part(f"ParkingLineW{xi+1}", (0.7, 0.12, 20),
+            (-112 + xi * 12, 0.06, 92), color=COL["white"]), "dressing", False, "SmoothPlastic")
+        add(f"ParkingLineE{xi+1}", Part(f"ParkingLineE{xi+1}", (0.7, 0.12, 20),
+            (52 + xi * 12, 0.06, 92), color=COL["white"]), "dressing", False, "SmoothPlastic")
+
+    # lamp posts (emissive heads; daylight scene, no point lights)
+    def lamp(x, z):
+        toward = -1.0 if x > 0 else 1.0
+        add(f"LampPole{x}_{z}", Part(f"LampPole{x}_{z}", (0.8, 16, 0.8), (x, 8, z),
+                                     color=COL["pad"]), "dressing", True, "Metal")
+        add(f"LampArm{x}_{z}", Part(f"LampArm{x}_{z}", (6, 0.6, 0.6),
+            (x + toward * 3, 15.7, z), color=COL["pad"]), "dressing", False, "Metal")
+        add(f"LampHead{x}_{z}", Part(f"LampHead{x}_{z}", (2.2, 0.5, 1.1),
+            (x + toward * 5.8, 15.3, z), color=COL["white"]), "dressing", False, "Neon")
+    for lx, lz in ((-70, -40), (70, -40), (-70, 60), (70, 60), (-110, 0), (110, 0)):
+        lamp(lx, lz)
+
+    # voxel trees in the corners
+    def tree(x, z, sc=1.0):
+        add(f"Trunk{x}_{z}", Part(f"Trunk{x}_{z}", (1.2 * sc, 7 * sc, 1.2 * sc),
+            (x, 3.5 * sc, z), color=COL["trunk"]), "dressing", True, "Wood")
+        for j, (ss, yy) in enumerate(((7, 9.5), (5.5, 12.5), (3.5, 15.0))):
+            add(f"Leaves{x}_{z}_{j}", Part(f"Leaves{x}_{z}_{j}",
+                (ss * sc, 3.4 * sc, ss * sc), (x, yy * sc, z),
+                rot=rot_y(math.radians(45 if j % 2 else 12)),
+                color=COL["leaf"] if j % 2 == 0 else COL["leaf_dark"]),
+                "dressing", True, "Grass")
+    for tx, tz, ts in ((-150, -130, 1.2), (150, -130, 1.0), (-150, 130, 1.0),
+                       (150, 130, 1.25), (-160, 20, 0.9), (160, 20, 1.1)):
+        tree(tx, tz, ts)
 
     return items
 

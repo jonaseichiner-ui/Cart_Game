@@ -33,13 +33,14 @@ local DETAIL_SCALE = {
 	Low = 0, -- solid panels
 }
 
-local function smoothPart(name, size, cf, color, parent)
+local function smoothPart(name, size, cf, color, parent, material, reflectance)
 	local p = Instance.new("Part")
 	p.Name = name
 	p.Size = size
 	p.CFrame = cf
 	p.Color = color
-	p.Material = Enum.Material.SmoothPlastic
+	p.Material = material or Enum.Material.SmoothPlastic
+	p.Reflectance = reflectance or 0
 	p.Anchored = false
 	p.CanCollide = false
 	p.CanQuery = false
@@ -100,7 +101,7 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 	chassis.Transparency = 1
 	chassis.CanCollide = true
 	chassis.CanQuery = true
-	chassis.CanTouch = false
+	chassis.CanTouch = true -- impact/cone/bump events read this in CartDrive
 	chassis.Massless = false
 	chassis.Anchored = false
 	chassis.TopSurface = Enum.SurfaceType.Smooth
@@ -112,6 +113,25 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 
 	local base = chassis.CFrame
 
+	-- Casters and the flexing visual basket both hang off Motor6Ds (local
+	-- Transform animation only; physics assembly is untouched either way).
+	local useJoints = Cfg.Wheels.Enabled and Cfg.Wheels.UseJoints ~= false
+	local basketRoot = Instance.new("Part")
+	basketRoot.Name = "BasketRoot"
+	basketRoot.Size = scaledSize(Vector3.new(0.2, 0.2, 0.2))
+	basketRoot.CFrame = base
+	basketRoot.Transparency = 1
+	basketRoot.CanCollide = false
+	basketRoot.CanQuery = false
+	basketRoot.CanTouch = false
+	basketRoot.Massless = true
+	basketRoot.Parent = model
+	if useJoints then
+		motor("BasketFlex", chassis, basketRoot)
+	else
+		weldTo(basketRoot, chassis)
+	end
+
 	local halfW = R.BasketWidth / 2
 	local halfL = R.BasketLength / 2
 	local floorY = R.BasketFloorY
@@ -120,14 +140,33 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 	local spacing = R.WireSpacing * (DETAIL_SCALE[R.Detail] or 1.45)
 	local solid = (R.Detail == "Low")
 
-	local function add(name, size, cf, color)
-		local p = smoothPart(name, scaledSize(size), base * scaledCF(cf), color, model)
-		weldTo(p, chassis)
+	-- Material by role: wire/frame reads as metal, tyres and grips as rubber,
+	-- accents/seat as painted plastic. (v0.7 -- was SmoothPlastic everywhere.)
+	local function materialFor(name, color)
+		if name == "Wire" or name == "LowerRack" or string.find(name, "Rail")
+			or string.find(name, "Cross") or string.find(name, "Post")
+			or name == "LipRail" or name == "BasketFloor" then
+			return Enum.Material.Metal, 0.35
+		elseif name == "Tread" or string.find(name, "Grip") then
+			return Enum.Material.Rubber, 0
+		elseif string.find(name, "Reflector") then
+			return Enum.Material.Neon, 0
+		end
+		return Enum.Material.SmoothPlastic, 0
+	end
+
+	local function add(name, size, cf, color, material, reflectance)
+		local mat, ref = material, reflectance
+		if not mat then
+			mat, ref = materialFor(name, color)
+		end
+		local p = smoothPart(name, scaledSize(size), base * scaledCF(cf), color, model, mat, ref)
+		weldTo(p, basketRoot)
 		return p
 	end
 
-	local function wire(pos, size, color)
-		return add("Wire", size, CFrame.new(pos), color or C.Basket)
+	local function wire(pos, size, color, cfOverride)
+		return add("Wire", size, cfOverride or CFrame.new(pos), color or C.Basket)
 	end
 
 	-- ── Chassis frame (the dark under-trolley) ───────────────────────────────
@@ -177,42 +216,92 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 	end
 
 	-- ── Basket sides (left / right) ──────────────────────────────────────────
+	-- Taper (v0.7): walls slope outward as they rise, front wall slopes
+	-- forward -- the silhouette that makes it read as a trolley, not a box.
+	local SIDE_SLOPE = 0.07 -- outward sideways run per stud of height
+	local FRONT_SLOPE = 0.09 -- forward run per stud of height (front wall only)
 	local railHeights = { floorY + t * 0.5, (floorY + topY) * 0.5, topY - t * 0.5 }
+	local function sideX(sideSign, ry)
+		return sideSign * (halfW - t * 0.5 + SIDE_SLOPE * (ry - floorY))
+	end
 	for _, sideSign in ipairs({ -1, 1 }) do
-		local x = sideSign * (halfW - t * 0.5)
 		if solid then
 			add("BasketSide", Vector3.new(0.07, R.BasketHeight, R.BasketLength),
-				CFrame.new(x, (floorY + topY) * 0.5, 0), C.Basket)
+				CFrame.new(sideX(sideSign, (floorY + topY) * 0.5), (floorY + topY) * 0.5, 0), C.Basket)
 		else
+			local tilt = CFrame.Angles(0, 0, -sideSign * math.atan(SIDE_SLOPE))
+			local midY = (floorY + topY) * 0.5
 			local z = -halfL + spacing * 0.5
 			while z < halfL - spacing * 0.4 do
-				wire(Vector3.new(x, (floorY + topY) * 0.5, z), Vector3.new(t, R.BasketHeight, t))
+				wire(Vector3.new(sideX(sideSign, midY), midY, z), Vector3.new(t, R.BasketHeight, t),
+					nil, CFrame.new(Vector3.new(sideX(sideSign, midY), midY, z)) * tilt)
 				z = z + spacing
 			end
-			for _, ry in ipairs(railHeights) do
-				wire(Vector3.new(x, ry, 0), Vector3.new(t, t, R.BasketLength),
-					ry == railHeights[3] and C.Basket or C.BasketShade)
+			for i, ry in ipairs(railHeights) do
+				local rim = (i == 3)
+				wire(Vector3.new(sideX(sideSign, ry), ry, 0),
+					Vector3.new(rim and t * 1.6 or t, rim and t * 1.6 or t, R.BasketLength),
+					rim and C.Basket or C.BasketShade)
+			end
+			-- diagonal braces in the upper side wall
+			for bi, zc in ipairs({ -0.78, 0.78 }) do
+				local dir = (bi == 1) and 1 or -1
+				add("SideBrace", Vector3.new(t * 0.9, R.BasketHeight * 0.92, t * 0.9),
+					CFrame.new(sideX(sideSign, floorY + R.BasketHeight * 0.62) + sideSign * 0.02,
+						floorY + R.BasketHeight * 0.62, zc) * CFrame.Angles(dir * 0.62, 0, 0),
+					C.BasketShade)
 			end
 		end
 	end
 
 	-- ── Basket front / back ──────────────────────────────────────────────────
 	for _, sideSign in ipairs({ -1, 1 }) do
-		local z = sideSign * (halfL - t * 0.5)
+		local isFront = sideSign < 0
+		local function endZ(ry)
+			local baseZ = halfL - t * 0.5 + (isFront and FRONT_SLOPE * (ry - floorY) or 0)
+			return sideSign * baseZ
+		end
 		if solid then
 			add("BasketEnd", Vector3.new(R.BasketWidth, R.BasketHeight, 0.07),
-				CFrame.new(0, (floorY + topY) * 0.5, z), C.Basket)
+				CFrame.new(0, (floorY + topY) * 0.5, endZ((floorY + topY) * 0.5)), C.Basket)
 		else
+			local midY2 = (floorY + topY) * 0.5
+			local tiltF = isFront and CFrame.Angles(-math.atan(FRONT_SLOPE), 0, 0) or CFrame.new()
 			local x = -halfW + spacing * 0.5
 			while x < halfW - spacing * 0.4 do
-				wire(Vector3.new(x, (floorY + topY) * 0.5, z), Vector3.new(t, R.BasketHeight, t))
+				local pos = Vector3.new(x, midY2, endZ(midY2))
+				wire(pos, Vector3.new(t, R.BasketHeight, t), nil, CFrame.new(pos) * tiltF)
 				x = x + spacing
 			end
-			for _, ry in ipairs(railHeights) do
-				wire(Vector3.new(0, ry, z), Vector3.new(R.BasketWidth, t, t),
-					ry == railHeights[3] and C.Basket or C.BasketShade)
+			for i, ry in ipairs(railHeights) do
+				local rim = (i == 3)
+				wire(Vector3.new(0, ry, endZ(ry)),
+					Vector3.new(R.BasketWidth + (rim and SIDE_SLOPE * R.BasketHeight or 0),
+						rim and t * 1.6 or t, rim and t * 1.6 or t),
+					rim and C.Basket or C.BasketShade)
 			end
 		end
+	end
+
+	-- Front loading gate: framed panel + latch on the front wall (v0.7)
+	if not solid then
+		local gateMidY = floorY + R.BasketHeight * 0.52
+		local gateZ = -(halfL + 0.04 + FRONT_SLOPE * (gateMidY - floorY))
+		local gateTilt = CFrame.Angles(-math.atan(FRONT_SLOPE), 0, 0)
+		for _, gx in ipairs({ -0.58, 0.58 }) do
+			add("GatePost", Vector3.new(0.09, R.BasketHeight * 0.86, 0.09),
+				CFrame.new(gx, gateMidY, gateZ) * gateTilt, C.Frame)
+		end
+		add("GateMid", Vector3.new(1.25, 0.09, 0.09),
+			CFrame.new(0, gateMidY + R.BasketHeight * 0.2, gateZ - FRONT_SLOPE * R.BasketHeight * 0.2) * gateTilt, C.Frame)
+		add("GateLatch", Vector3.new(0.2, 0.13, 0.12),
+			CFrame.new(0.62, gateMidY, gateZ - 0.03) * gateTilt, C.Accent)
+	end
+
+	-- Rear reflectors (Neon material -- see materialFor) (v0.7)
+	for _, sx in ipairs({ -1, 1 }) do
+		add("RearReflector" .. (sx < 0 and "L" or "R"), Vector3.new(0.34, 0.12, 0.06),
+			CFrame.new(sx * (halfW - 0.32), floorY - 0.02, halfL + 0.04), C.Accent)
 	end
 
 	-- ── Corner posts + plastic corner caps (v0.3) ────────────────────────────
@@ -257,9 +346,29 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 		CFrame.new(-halfW + 0.3, hy, halfL - 0.1), C.Grip)
 	add("HandleGripR", Vector3.new(0.3, 0.2, 0.2),
 		CFrame.new(halfW - 0.3, hy, halfL - 0.1), C.Grip)
-	-- little sign / coupon plate on the handle
-	add("HandlePlate", Vector3.new(0.62, 0.26, 0.05),
+	-- ribbed centre grip (v0.7): small rings standing proud of the bar so the
+	-- handle reads as a grip, not a plain beam
+	for i = -2, 2 do
+		add("HandleRib", Vector3.new(0.09, 0.27, 0.27),
+			CFrame.new(i * 0.23, hy, halfL - 0.1), C.Grip)
+	end
+	-- little sign / coupon plate on the handle, with printed text (v0.7)
+	local plate = add("HandlePlate", Vector3.new(0.62, 0.26, 0.05),
 		CFrame.new(0, hy, halfL + 0.0), C.Plaque)
+	local plateGui = Instance.new("SurfaceGui")
+	plateGui.Name = "PlateText"
+	plateGui.Face = Enum.NormalId.Back
+	plateGui.PixelsPerStud = 60
+	plateGui.Parent = plate
+	local plateLabel = Instance.new("TextLabel")
+	plateLabel.Name = "Text"
+	plateLabel.Size = UDim2.new(1, 0, 1, 0)
+	plateLabel.BackgroundTransparency = 1
+	plateLabel.Font = Enum.Font.GothamBold
+	plateLabel.TextSize = 22
+	plateLabel.TextColor3 = Color3.fromRGB(235, 238, 244)
+	plateLabel.Text = "CART-01"
+	plateLabel.Parent = plateGui
 
 	-- ── Casters: yoke -> (forks) + wheel (v0.3, animated) ────────────────────
 	local wheelY = R.WheelRadius - R.RideHeight
@@ -267,10 +376,10 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 	local wheelZ = halfL - 0.42
 	local treadCount = R.Treads[R.Detail] or 0
 	local casters = {}
-	-- Motor6D chain lets the casters spin/swivel without touching physics. If
-	-- that ever misbehaves in your place, set CartConfig.Wheels.UseJoints=false
-	-- and every caster is welded exactly like v0.2 instead.
-	local useJoints = Cfg.Wheels.Enabled and Cfg.Wheels.UseJoints ~= false
+	-- Caster trail (v0.7): the wheel sits this far BEHIND its swivel pivot
+	-- (toward +Z, the rear), so swivelling orbits the wheel like a real caster
+	-- instead of spinning it in place.
+	local CASTER_TRAIL = Cfg.Wheels.CasterTrail or 0.22
 
 	for _, sx in ipairs({ -1, 1 }) do
 		for _, sz in ipairs({ -1, 1 }) do
@@ -278,10 +387,11 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 			local suffix = (sz > 0 and "Rear" or "Front") .. (sx < 0 and "Left" or "Right")
 			local px, pz = sx * wheelX, sz * wheelZ
 
+			local wz = pz + CASTER_TRAIL -- wheel centre Z (trailed behind the pivot)
 			-- Yoke: the swivel plate. NOT welded — driven by a Motor6D.
 			local yokeCF = base * scaledCF(CFrame.new(px, wheelY + 0.42, pz))
 			local yoke = smoothPart("CasterYoke" .. suffix, scaledSize(Vector3.new(0.3, 0.09, 0.3)),
-				yokeCF, C.Frame, model)
+				yokeCF, C.Frame, model, Enum.Material.Metal, 0.3)
 			local steerMotor = nil
 			if useJoints then
 				steerMotor = motor("CasterSteer_" .. suffix, chassis, yoke)
@@ -289,22 +399,23 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 				weldTo(yoke, chassis)
 			end
 
-			-- fork plates ride with the yoke
+			-- fork plates ride with the yoke, flanking the trailed wheel
 			for _, fx in ipairs({ -1, 1 }) do
 				local fork = smoothPart("CasterFork" .. suffix, scaledSize(Vector3.new(0.06, 0.4, 0.18)),
-					base * scaledCF(CFrame.new(px + fx * 0.14, wheelY + 0.16, pz)), C.Frame, model)
+					base * scaledCF(CFrame.new(px + fx * 0.14, wheelY + 0.16, wz)), C.Frame, model,
+					Enum.Material.Metal, 0.3)
 				weldTo(fork, yoke)
 			end
 
 			-- Wheel: driven by its own Motor6D so it can spin.
-			local wheelCF = base * scaledCF(CFrame.new(px, wheelY, pz))
+			local wheelCF = base * scaledCF(CFrame.new(px, wheelY, wz))
 			local wheel = Instance.new("Part")
 			wheel.Name = "Wheel" .. suffix
 			wheel.Shape = Enum.PartType.Cylinder
 			wheel.Size = scaledSize(Vector3.new(R.WheelWidth, R.WheelRadius * 2, R.WheelRadius * 2))
 			wheel.CFrame = wheelCF
 			wheel.Color = C.Tire
-			wheel.Material = Enum.Material.SmoothPlastic
+			wheel.Material = Enum.Material.Rubber
 			wheel.Anchored = false
 			wheel.CanCollide = false
 			wheel.CanQuery = false
@@ -321,9 +432,17 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 			-- hub disc, proud of the tire so it reads at distance
 			local hub = smoothPart("WheelHub" .. suffix,
 				scaledSize(Vector3.new(R.WheelWidth * 1.14, R.WheelRadius * 0.92, R.WheelRadius * 0.92)),
-				wheelCF, C.Hub, model)
+				wheelCF, C.Hub, model, Enum.Material.Metal, 0.4)
 			hub.Shape = Enum.PartType.Cylinder
 			weldTo(hub, wheel)
+
+			-- one bright marker dot on the outer face: without it a smooth
+			-- cylinder's spin is invisible (v0.7)
+			local marker = smoothPart("WheelMarker" .. suffix,
+				scaledSize(Vector3.new(0.07, 0.17, 0.17)),
+				base * scaledCF(CFrame.new(px + sx * R.WheelWidth * 0.6, wheelY + R.WheelRadius * 0.52, wz)),
+				C.Accent, model)
+			weldTo(marker, wheel)
 
 			-- tread blocks around the tire (v0.3)
 			for i = 1, treadCount do
@@ -331,7 +450,7 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 				local tread = smoothPart("Tread" .. suffix,
 					scaledSize(Vector3.new(R.WheelWidth * 1.05, 0.1, 0.2)),
 					wheelCF * CFrame.Angles(ang, 0, 0) * CFrame.new(0, R.WheelRadius * 0.94 * S, 0),
-					C.Grip, model)
+					C.Grip, model, Enum.Material.Rubber, 0)
 				weldTo(tread, wheel)
 			end
 
@@ -375,8 +494,8 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 	-- Future mount points. Add your own with CartMounts.addMount().
 	attachment("Mount_Handle", CFrame.new(0, R.HandleY + 0.14, halfL - 0.1))
 	attachment("Mount_Front", CFrame.new(0, floorY + 0.2, -halfL - 0.06))
-	attachment("Mount_Left", CFrame.new(-halfW - 0.06, floorY + 0.55, 0))
-	attachment("Mount_Right", CFrame.new(halfW + 0.06, floorY + 0.55, 0))
+	attachment("Mount_Left", CFrame.new(-halfW - 0.14, floorY + 0.55, 0))
+	attachment("Mount_Right", CFrame.new(halfW + 0.14, floorY + 0.55, 0))
 	attachment("Mount_Top", CFrame.new(0, topY + 0.1, 0))
 	attachment("Mount_Belt", CFrame.new(0, floorY + 0.1, 0))
 

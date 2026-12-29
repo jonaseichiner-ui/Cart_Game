@@ -13,7 +13,7 @@
 
 local CartConfig = {}
 
-CartConfig.Version = "0.6.4"
+CartConfig.Version = "0.7.0"
 
 -- Show the tuning HUD on join (F3 toggles it in game). Keep false for players.
 CartConfig.Debug = false
@@ -21,6 +21,10 @@ CartConfig.Debug = false
 CartConfig.Features = {
 	Scoring = true,
 	CameraShake = true,
+	CameraLookAhead = true, -- yaw the view a little into the velocity direction
+	CameraRollFollow = 0.35, -- fraction of surface tilt fed to camera roll (0 = level)
+	ThemeKey = Enum.KeyCode.G, -- cycle cart theme (explicit player choice)
+	ShakeToggleKey = Enum.KeyCode.T, -- toggle camera shake for this session
 	ResetKey = Enum.KeyCode.R,
 	BoostKey = Enum.KeyCode.E,
 	TouchControls = true, -- auto-shows on touch devices
@@ -139,6 +143,7 @@ CartConfig.Wheels = {
 	-- false = everything welded like v0.2 (safe mode: wheels sit still)
 	UseJoints = true,
 	SpinScale = 1.0, -- spin rate = forward speed / radius * SpinScale
+	CasterTrail = 0.22, -- rig units the wheel sits BEHIND its swivel pivot (real caster trail)
 	CasterSteerMax = 0.62, -- radians the casters can swivel (casters align to travel)
 	CasterResponsiveness = 9, -- how fast they snap to the new direction
 }
@@ -190,6 +195,14 @@ CartConfig.Physics = {
 	LandingWobble = 0.055, -- chassis wobble amplitude on a hard landing
 	LandingWobbleDecay = 5.5,
 
+	-- Drift initiation + input shaping (v0.7)
+	DriftKick = 0.22, -- radians of yaw impulse when the drift key is tapped
+	DriftThrottleCut = 0.30, -- fraction of thrust shed while drifting
+	InputRampSteer = 14, -- 1/s smoothing toward the raw steer input
+	InputRampPedal = 9, -- 1/s smoothing toward the raw throttle input
+	InputRampBrake = 20, -- brakes bite faster than throttle spools up
+	BoostPadAccel = 85, -- extra forward accel on a BoostPad zone (studs/s^2)
+
 	AirSpeedForHang = 34, -- above this the pusher's feet leave the ground
 }
 
@@ -216,6 +229,13 @@ CartConfig.Upgrades = {
 		MinSlip = 0.12, -- only fires once you're actually sideways
 		MinSpeed = 26,
 	},
+
+	-- Dressing upgrades on the previously idle mounts (Mount_Belt / Mount_Front
+	-- / Mount_Handle). Cosmetic + interaction flavour; cargo jiggles on a
+	-- visual spring but stays Massless, so handling numbers do not change.
+	Cargo = { Enabled = true },
+	BumperGuard = { Enabled = true },
+	HandleGear = { Enabled = true },
 }
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -240,6 +260,10 @@ CartConfig.Scoring = {
 	ComboStep = 0.6, -- multiplier gained per banked drift
 	ComboMax = 6,
 	ComboWindow = 1.15, -- seconds of no drift before the chain is banked
+	LoopPoints = 500, -- completing the loop-the-loop (before multiplier)
+	ConePoints = 50, -- knocking a traffic cone
+	BumpPoints = 25, -- bumping another player's cart hard enough to register
+	DeliveryPoints = 250, -- stopping on the DeliveryPad with the cargo aboard
 }
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -273,7 +297,8 @@ CartConfig.Coupling = {
 
 	-- Animations. Leave "" and the script falls back to Roblox's defaults.
 	Animations = {
-		PushLoop = "", -- rbxassetid://
+		PushLoop = "",
+		Idle = "", -- standing at the handle, no throttle
 		HangIdle = "",
 		HangAccel = "",
 		HangTurnLeft = "",
@@ -310,6 +335,12 @@ CartConfig.VFX = {
 	TrailColor = Color3.fromRGB(255, 255, 255),
 	TrailStripeColor = Color3.fromRGB(228, 236, 255),
 	TrailStripes = 0,
+	-- Persistent rubber skid marks (owner-local pooled segments; the white
+	-- air trail above stays white -- these are tyre marks on the ground).
+	SkidEnabled = true,
+	SkidSlipEnter = 0.28,
+	SkidLifetime = 6, -- seconds a mark takes to fade out
+
 	FlameColor = Color3.fromRGB(255, 186, 92),
 	FlameColorHot = Color3.fromRGB(120, 200, 255),
 }
@@ -347,6 +378,20 @@ CartConfig.Audio = {
 		Id = "rbxasset://sounds/electronicpingshort.wav",
 		Volume = 0.35, PitchMin = 1.0, PitchMax = 1.5,
 	},
+	-- v0.7 layers (still stock placeholders -- swap the IDs, keep the mix logic)
+	Wind = {
+		Id = "rbxasset://sounds/action_footsteps_plastic.mp3",
+		Volume = 0.30, PitchMin = 0.9, PitchMax = 1.9,
+		MinSpeed = 55, MaxSpeed = 122, Loop = true,
+	},
+	Impact = {
+		Id = "rbxasset://sounds/snap.mp3",
+		Volume = 0.55, PitchMin = 0.6, PitchMax = 1.3,
+	},
+	Bell = {
+		Id = "rbxasset://sounds/electronicpingshort.wav",
+		Volume = 0.4, PitchMin = 1.8, PitchMax = 1.8,
+	},
 }
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -357,6 +402,12 @@ CartConfig.Arena = {
 	-- true  = generate the full Size x Size test playground around the origin
 	BuildArena = false,
 	Size = 1024,
+	-- Loop-the-loop geometry, mirrored from tools/arena_def.py (keep in sync).
+	LoopX = 26, -- entry line (centre of the ring drifts +X across the lap)
+	LoopZ = -78,
+	LoopR = 8, -- inner radius
+	LoopDrift = 12, -- sideways shift from entry to exit
+	LoopWidth = 15,
 }
 
 return CartConfig
