@@ -6,7 +6,7 @@ A Roblox place, built from source, no plugins and no uploaded assets. One rigid-
 a pusher who goes wherever it goes, white smoke, a real loop-the-loop, four paint jobs,
 two upgrades and a server that watches for cheats. It runs on a PC, a gamepad and a phone.
 
-`v0.6.3` · `Roblox` · `R15 / R6 / Rthro` · `MIT` · play with **zero setup**, edit with Python 3 + Rojo
+`v0.6.4` · `Roblox` · `R15 / R6 / Rthro` · `MIT` · play with **zero setup**, edit with Python 3 + Rojo
 
 ---
 
@@ -14,7 +14,7 @@ two upgrades and a server that watches for cheats. It runs on a PC, a gamepad an
 
 **Just play it.** Open `CartGame.rbxlx` (in the repository root) in Roblox Studio and press
 **Play**. It is committed, so a fresh clone is playable immediately. The baseplate, spawn, pads, ramps and loop are real parts in the file; the cart,
-its upgrades and all 16 scripts build themselves at runtime.
+its upgrades and all 17 scripts build themselves at runtime.
 
 **Build it yourself** (after editing `src/`):
 
@@ -46,9 +46,6 @@ plugin — scripts only, which is all you need while iterating on gameplay.
 There is no walking around on foot: while you are coupled to a cart, **WASD drives the
 cart**, not the character. Your body is carried by the coupling.
 
-There is no walking around on foot: while you are coupled to a cart, **WASD drives the
-cart**, not the character. Your body is carried by the coupling.
-
 | Action | Keyboard | Gamepad | Touch |
 |---|---|---|---|
 | Push / throttle | `W` `↑` | A / R2 | PUSH |
@@ -76,7 +73,7 @@ a mouse click so you can test it in Studio's device emulator.
 │   │                       CartMounts, InputRelay
 │   ├── server/             CartServer (ownership + anti-cheat), ArenaBuilder
 │   └── client/             CartDrive, CharacterCoupling, CartVFXClient, CartAudio,
-│                           ScoreHud, DebugHud, TouchControls
+│                           ScoreHud, DebugHud, TouchControls, DriveState
 ├── tools/                  Python: place builder, two physics sims, two verifiers,
 │                           software renderer, arena generator, UI shot
 ├── docs/renders/           generated renders (git-ignored, created on demand)
@@ -211,7 +208,7 @@ Mounted parts join the same rigid body, so they genuinely change how it drives �
 
 ## Tuning
 
-Six numbers in `CartConfig.Physics` change everything:
+Eight numbers in `CartConfig.Physics` change everything:
 
 | Key | Default | Turn it up and… |
 |---|---|---|
@@ -238,7 +235,7 @@ Upgrades live in `CartConfig.Upgrades` — `Afterburner` (`Accel`, `MaxSpeedBonu
 ## Tools and verification
 
 ```bash
-python3 tools/sim_check.py      # reimplements the force model; 12 assertions: top speed,
+python3 tools/sim_check.py      # reimplements the force model; 15 assertions: top speed,
                                 # turn direction, drift slip, coast-down, thruster slide
                                 # depth, afterburner peak + lockout, authority headroom
 python3 tools/coupling_check.py # does the pusher stay on the cart? drives the real force
@@ -246,6 +243,7 @@ python3 tools/coupling_check.py # does the pusher stay on the cart? drives the r
                                 # the trail per phase and the force/budget ratio
 python3 tools/build_place.py    # arena JSON + Rojo project into .build/ (deleted
                                 # afterwards), then rojo build -> ../CartGame.rbxlx
+python3 tools/static_checks.py  # cross-file invariants (mount names resolve, no dead config)
 python3 tools/verify_place.py   # parses the .rbxlx: orthonormal CFrames, no empty
                                 # scripts, ramps flush with the ground, and it
                                 # COMPILES every script with luau-compile

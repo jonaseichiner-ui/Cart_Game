@@ -3,7 +3,7 @@
 	ScoreHud
 	The game-facing HUD: total score, combo multiplier, a live drift meter and
 	floating "+points" popups. All of it is built in code — no GUI assets, no
-	explorer digging. Reads CartDrive's state through _G.CartDriveState.
+	explorer digging. Reads CartDrive's state through the shared DriveState module.
 
 	Purely cosmetic: if this script is missing the game still plays.
 ]]
@@ -14,6 +14,7 @@ local TweenService = game:GetService("TweenService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local CartConfig = require(ReplicatedStorage:WaitForChild("CartGame"):WaitForChild("CartConfig"))
+local DriveState = require(script.Parent:WaitForChild("DriveState"))
 local S = CartConfig.Scoring
 
 local player = Players.LocalPlayer
@@ -184,7 +185,7 @@ local lastPopupId = 0
 local lastText = ""
 
 RunService.RenderStepped:Connect(function(dt)
-	local d = _G.CartDriveState
+	local d = DriveState.state or _G.CartDriveState
 	if not d then
 		return
 	end

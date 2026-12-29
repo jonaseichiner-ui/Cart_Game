@@ -38,6 +38,7 @@ local InputRelay = require(shared:WaitForChild("InputRelay"))
 local CartUpgrades = require(shared:WaitForChild("CartUpgrades"))
 
 local CharacterCoupling = require(script.Parent:WaitForChild("CharacterCoupling"))
+local DriveState = require(script.Parent:WaitForChild("DriveState"))
 
 local cartsFolder = workspace:WaitForChild("Carts")
 
@@ -71,6 +72,16 @@ local function isDown(key: Enum.KeyCode): boolean
 end
 
 local function readInput()
+	-- Typing in chat / a TextBox must not drive the cart: IsKeyDown polling
+	-- ignores the usual game-processed flag, so check focus explicitly.
+	if UserInputService:GetFocusedTextBox() then
+		input.throttle = 0
+		input.brake = 0
+		input.steer = 0
+		input.drift = false
+		input.boost = false
+		return
+	end
 	input.throttle = (isDown(Enum.KeyCode.W) or isDown(Enum.KeyCode.Up)) and 1 or 0
 	input.brake = (isDown(Enum.KeyCode.S) or isDown(Enum.KeyCode.Down)) and 1 or 0
 	input.steer = ((isDown(Enum.KeyCode.D) or isDown(Enum.KeyCode.Right)) and 1 or 0)
@@ -148,7 +159,8 @@ local driveState = {
 
 	cart = nil,
 }
-_G.CartDriveState = driveState -- handy from the command bar / other HUDs
+DriveState.state = driveState
+_G.CartDriveState = driveState -- debug mirror (command bar)
 
 local function popup(text: string)
 	driveState.popupId = driveState.popupId + 1
@@ -187,6 +199,9 @@ local function unbind()
 			end
 		end
 	end
+	if activeCart then
+		CartUpgrades.forget(activeCart)
+	end
 	activeCart = nil
 	chassis = nil
 	driveState.cart = nil
@@ -195,7 +210,9 @@ end
 local function probeGround(chassisPart: BasePart, up: Vector3): (Vector3, boolean)
 	rayParams.FilterDescendantsInstances = { chassisPart.Parent }
 	local hit = workspace:Raycast(chassisPart.Position, -up * (chassisPart.Size.Y * 0.5 + 0.85), rayParams)
-	if hit and hit.Normal:Dot(Vector3.yAxis) > 0.15 then
+	-- Accept surfaces the cart is already aligned with (loop undersides
+	-- included): test against current up, not world Y.
+	if hit and hit.Normal:Dot(up) > 0.15 then
 		return hit.Normal, true
 	end
 	return up, false
@@ -210,8 +227,19 @@ local function resetCart()
 	local target = homeCF
 	local pads = workspace:FindFirstChild("CartSpawns")
 	if pads then
-		local pad = pads:GetChildren()[1]
-		if pad and pad:IsA("BasePart") then
+		-- Own slot only, ordered like the server's padCFrames (by X).
+		local padList = {}
+		for _, pad in ipairs(pads:GetChildren()) do
+			if pad:IsA("BasePart") then
+				padList[#padList + 1] = pad
+			end
+		end
+		table.sort(padList, function(a, b)
+			return a.Position.X < b.Position.X
+		end)
+		local slot = cart:GetAttribute("SpawnSlot") or 1
+		local pad = padList[slot] or padList[1]
+		if pad then
 			target = CFrame.new(pad.Position.X, pad.Position.Y + pad.Size.Y * 0.5, pad.Position.Z)
 		end
 	end
@@ -220,10 +248,11 @@ local function resetCart()
 	end
 	chassisPart.AssemblyLinearVelocity = Vector3.zero
 	chassisPart.AssemblyAngularVelocity = Vector3.zero
-	chassisPart.CFrame = target * CFrame.new(0, CartConfig.Rig.RideHeight, 0)
+	chassisPart.CFrame = target * CFrame.new(0, CartConfig.Rig.RideHeight * (CartConfig.Rig.Scale or 1), 0)
 	driveState.yaw = math.atan2(-target.LookVector.X, -target.LookVector.Z)
 	driveState.roll = 0
 	driveState.pitch = 0
+	driveState.drifting = false
 	driveState.driftScore = 0
 	driveState.driftCombo = 0
 	driveState.comboTimer = 0
@@ -242,7 +271,7 @@ local function bind(cart: Model)
 	activeCart = cart
 	chassis = primary
 	driveState.cart = cart
-	homeCF = primary.CFrame * CFrame.new(0, -CartConfig.Rig.RideHeight, 0)
+	homeCF = primary.CFrame * CFrame.new(0, -CartConfig.Rig.RideHeight * (CartConfig.Rig.Scale or 1), 0)
 
 	local thrustAtt = primary:FindFirstChild("Thrust")
 	if not thrustAtt then
@@ -341,9 +370,21 @@ local function bind(cart: Model)
 		end
 
 		-- ── Forces ────────────────────────────────────────────────────────
+		-- mountable upgrades -> a local-space accel vector + a speed-cap bonus
+		local extraAccel, boostCap = CartUpgrades.step(cart, dt, {
+			boost = input.boost,
+			drifting = driveState.drifting,
+			slip = slip,
+			speed = speed,
+			fwdSpeed = fwdSpeed,
+			throttle = input.throttle,
+			grounded = grounded,
+		})
+		CartUpgrades.updateFlames(cart, dt)
+
 		local thrustAccel = 0
 		if grounded then
-			if input.throttle > 0 and fwdSpeed < P.MaxSpeed then
+			if input.throttle > 0 and fwdSpeed < P.MaxSpeed + boostCap then
 				thrustAccel = P.Accel * input.throttle
 			end
 			if input.brake > 0 then
@@ -354,17 +395,6 @@ local function bind(cart: Model)
 				end
 			end
 		end
-
-		-- mountable upgrades -> a local-space accel vector + a speed-cap bonus
-		local extraAccel, _boostCap = CartUpgrades.step(cart, dt, {
-			boost = input.boost,
-			drifting = driveState.drifting,
-			slip = slip,
-			speed = speed,
-			fwdSpeed = fwdSpeed,
-			throttle = input.throttle,
-		})
-		CartUpgrades.updateFlames(cart, dt)
 
 		local dragAccel = -fwdSpeed * P.CoastDrag
 		if input.throttle < 0.05 and input.brake < 0.05 then
@@ -427,7 +457,7 @@ local function bind(cart: Model)
 		-- ── Scoring ───────────────────────────────────────────────────────
 		if F.Scoring then
 			local scoring = false
-			if driveState.drifting and speed > P.DriftMinSpeed then
+			if driveState.drifting and speed > P.DriftMinSpeed and absSlip > P.DriftEnterSlip * 0.5 then
 				local gain = S.DriftPointsPerSecond
 					* math.clamp(speed / P.MaxSpeed, 0, 1.2)
 					* math.clamp(absSlip / 0.55, 0.15, 1.25)

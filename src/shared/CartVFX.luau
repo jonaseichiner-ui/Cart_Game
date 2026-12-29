@@ -91,6 +91,16 @@ function CartVFX.build(cart: Model)
 		return
 	end
 
+	if cache[cart] then
+		return cache[cart] -- already built; don't duplicate emitters
+	end
+	-- Clear any attachments left by an earlier (pre-cache) build.
+	for _, d in ipairs(cart:GetDescendants()) do
+		if string.sub(d.Name, 1, 11) == "SmokeAttach" or string.sub(d.Name, 1, 11) == "SparkAttach" or d.Name == "PuffAttach" or d.Name == "LandAttach" or d.Name == "SpeedTrail" then
+			d:Destroy()
+		end
+	end
+
 	SCALE = cart:GetAttribute("Scale") or Cfg.Rig.Scale or 1
 
 	local data = {
@@ -102,35 +112,40 @@ function CartVFX.build(cart: Model)
 	}
 
 	-- Drift smoke + sparks on both rear casters.
-	for _, wheelName in ipairs({ "WheelRearLeft", "WheelRearRight" }) do
-		local wheel = cart:FindFirstChild(wheelName, true)
-		if wheel and wheel:IsA("BasePart") then
-			local att = attachment(wheel, "SmokeAttach", CFrame.new(0, px(-0.1), 0))
-			data.smoke[#data.smoke + 1] = makeSmoke("DriftSmoke", att, V.SmokeRate)
+	-- Anchored to the CHASSIS at the rear-wheel positions, not to the wheels:
+	-- a wheel attachment spins with the wheel and smears the emission.
+	local rearX = Cfg.Rig.BasketWidth * 0.5 - Cfg.Rig.WheelInset
+	local rearZ = Cfg.Rig.BasketLength * 0.5 - 0.42
+	local wheelY = Cfg.Rig.WheelRadius - Cfg.Rig.RideHeight
+	for _, sx in ipairs({ -1, 1 }) do
+		local suffix = (sx < 0) and "L" or "R"
+		local att = attachment(chassis, "SmokeAttach" .. suffix,
+			CFrame.new(sx * px(rearX), px(wheelY - 0.1), px(rearZ)))
+		data.smoke[#data.smoke + 1] = makeSmoke("DriftSmoke", att, V.SmokeRate)
 
-			local sparkAtt = attachment(wheel, "SparkAttach", CFrame.new(0, px(-0.3), 0))
-			local spark = Instance.new("ParticleEmitter")
-			spark.Name = "DriftSparks"
-			spark.Texture = SPARK_TEX
-			spark.Rate = 0
-			spark.Enabled = false
-			spark.Lifetime = NumberRange.new(0.18, 0.42)
-			spark.Speed = pxRange(8, 22)
-			spark.SpreadAngle = Vector2.new(60, 60)
-			spark.EmissionDirection = Enum.NormalId.Top
-			spark.Drag = 1.2
-			spark.Acceleration = Vector3.new(0, -40, 0)
-			spark.LightEmission = 1
-			spark.LightInfluence = 0
-			spark.Size = pxSeq({ { 0, 0.28 }, { 1, 0.02 } })
-			spark.Transparency = NumberSequence.new({
-				NumberSequenceKeypoint.new(0, 0.1),
-				NumberSequenceKeypoint.new(1, 1),
-			})
-			spark.Color = ColorSequence.new(V.SparkColor)
-			spark.Parent = sparkAtt
-			data.sparks[#data.sparks + 1] = spark
-		end
+		local sparkAtt = attachment(chassis, "SparkAttach" .. suffix,
+			CFrame.new(sx * px(rearX), px(wheelY - 0.3), px(rearZ)))
+		local spark = Instance.new("ParticleEmitter")
+		spark.Name = "DriftSparks"
+		spark.Texture = SPARK_TEX
+		spark.Rate = 0
+		spark.Enabled = false
+		spark.Lifetime = NumberRange.new(0.18, 0.42)
+		spark.Speed = pxRange(8, 22)
+		spark.SpreadAngle = Vector2.new(60, 60)
+		spark.EmissionDirection = Enum.NormalId.Top
+		spark.Drag = 1.2
+		spark.Acceleration = Vector3.new(0, -40, 0)
+		spark.LightEmission = 1
+		spark.LightInfluence = 0
+		spark.Size = pxSeq({ { 0, 0.28 }, { 1, 0.02 } })
+		spark.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.1),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		spark.Color = ColorSequence.new(V.SparkColor)
+		spark.Parent = sparkAtt
+		data.sparks[#data.sparks + 1] = spark
 	end
 
 	-- Throttle puff out the back.
@@ -218,10 +233,17 @@ function CartVFX.update(cart: Model, dt: number?)
 	local driftStrength = slipFactor * speedFactor
 
 	local smokeOn = V.SmokeEnabled and driftStrength > 0.03
+	local smokeBucket = math.floor(slipFactor * 20 + 0.5)
+	if data.smokeBucket ~= smokeBucket then
+		data.smokeBucket = smokeBucket
+		local smokeColor = ColorSequence.new(V.SmokeColor:Lerp(V.SmokeColorDrift, slipFactor * 0.8))
+		for _, emitter in ipairs(data.smoke) do
+			emitter.Color = smokeColor
+		end
+	end
 	for _, emitter in ipairs(data.smoke) do
 		emitter.Enabled = smokeOn
 		emitter.Rate = V.SmokeRate * driftStrength
-		emitter.Color = ColorSequence.new(V.SmokeColor:Lerp(V.SmokeColorDrift, slipFactor * 0.8))
 	end
 
 	-- ── Sparks ──────────────────────────────────────────────────────────────

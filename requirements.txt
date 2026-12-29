@@ -1,0 +1,5 @@
+# Python tooling deps (tools/*.py). Ranges, not exact pins: the tools only
+# use long-stable APIs, but CI should not silently float to an unknown major.
+numpy>=1.24,<3
+matplotlib>=3.8,<4
+pillow>=10,<14

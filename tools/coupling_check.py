@@ -23,15 +23,19 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 with contextlib.redirect_stdout(io.StringIO()):  # sim_check prints its own report
-    from sim_check import Cart, P  # noqa: E402
+    from sim_check import Cart, P, COUPLING  # noqa: E402
 
 # ── CartConfig.Coupling ──────────────────────────────────────────────────────
 CHAR_MASS = 14.0          # default R15 avatar (15 parts, density 0.7)
+HANG_SPEED = P["AirSpeedForHang"]
+PUSH_FORCE = COUPLING["PushMaxForce"]
+HANG_FORCE = COUPLING["HangMaxForce"]
+STUCK_DISTANCE = COUPLING.get("StuckDistance", 14.0)
 PHYS_DT = 1 / 240
 SAMPLE = 4                # 240/4 = 60 Hz
 
 
-def run(resp, max_force, hang_resp, scenario, seconds=9.0):
+def run(resp, max_force, hang_resp, scenario, seconds=9.0, hang_force=None):
     """Drive the cart through `scenario` and track the follower's lag."""
     cart = Cart()
     t = 0.0
@@ -57,9 +61,7 @@ def run(resp, max_force, hang_resp, scenario, seconds=9.0):
             prev_target = list(target)
 
             # ── cart ────────────────────────────────────────────────────────
-            cart.step(throttle, steer, drift, boost=boost)
-            if brake:
-                cart.vel = [v * 0.94 for v in cart.vel]
+            cart.step(throttle, steer, drift, boost=boost, brake=1.0 if brake else 0.0)
             target = [cart.pos[0] - 0.0, cart.pos[1]]
             tvel = [
                 (target[0] - prev_target[0]) * 60.0,
@@ -67,7 +69,7 @@ def run(resp, max_force, hang_resp, scenario, seconds=9.0):
             ]
 
         speed = math.hypot(cart.vel[0], cart.vel[1])
-        r = hang_resp if speed > 34.0 else resp
+        r = hang_resp if speed > HANG_SPEED else resp
 
         ex, ez = target[0] - pos[0], target[1] - pos[1]
         evx, evz = tvel[0] - vel[0], tvel[1] - vel[1]
@@ -78,7 +80,8 @@ def run(resp, max_force, hang_resp, scenario, seconds=9.0):
         a_mag = math.hypot(ax, az)
         f = a_mag * CHAR_MASS
         force_max = max(force_max, f)
-        a_cap = max_force / CHAR_MASS
+        budget = hang_force if (speed > HANG_SPEED and hang_force) else max_force
+        a_cap = budget / CHAR_MASS
         if a_mag > a_cap:
             k = a_cap / a_mag
             ax, az = ax * k, az * k
@@ -92,7 +95,7 @@ def run(resp, max_force, hang_resp, scenario, seconds=9.0):
         if lag > lag_max:
             lag_max = lag
             lag_max_speed = speed
-        if speed > 34.0:
+        if speed > HANG_SPEED:
             lag_hang = max(lag_hang, lag)
         else:
             lag_push = max(lag_push, lag)
@@ -116,7 +119,7 @@ def drive_drift(t):
 
 
 def drive_brake(t):
-    return (0.0, 0.0, False, False, t > 2.5)
+    return (1.0 if t < 2.5 else 0.0, 0.0, False, False, t >= 2.5)
 
 
 SCENARIOS = [
@@ -127,33 +130,36 @@ SCENARIOS = [
 ]
 
 if __name__ == "__main__":
-    print("Follow-spring sweep (character mass %.0f, push MaxForce 260k)\n" % CHAR_MASS)
+    print("Follow-spring sweep (character mass %.0f, push MaxForce %.0fk)\n" % (CHAR_MASS, PUSH_FORCE / 1000))
     print("  R    | worst lag | at speed | peak force")
     print("  -----+-----------+----------+-----------")
     for R in (20, 26, 34, 42, 48, 60, 80):
         worst, worst_v, fmax = 0.0, 0.0, 0.0
         for name, sc in SCENARIOS:
-            res = run(R, 260000, max(12.0, R * 0.4), sc)
+            res = run(R, PUSH_FORCE, max(12.0, R * 0.4), sc, hang_force=HANG_FORCE)
             if res["lag_max"] > worst:
                 worst, worst_v = res["lag_max"], res["lag_at_speed"]
             fmax = max(fmax, res["force_max"])
         print("  %-4d | %7.2f   | %6.1f   | %8.0f" % (R, worst, worst_v, fmax))
 
     print()
-    R = 48.0
-    HANG = 11.0
+    R = COUPLING["PushResponsiveness"]
+    HANG = COUPLING["HangResponsiveness"]
     print("Chosen: push Responsiveness %.0f, hang %.0f\n" % (R, HANG))
     print("  %-30s %6s %8s %9s %9s %9s" % ("scenario", "top", "push lag", "hang lag", "peak F", "budget"))
     print("  " + "-" * 68)
     ok = True
+    worst_lag = 0.0
     for name, sc in SCENARIOS:
-        res = run(R, 260000, HANG, sc)
+        res = run(R, PUSH_FORCE, HANG, sc, hang_force=HANG_FORCE)
+        worst_lag = max(worst_lag, res["lag_max"])
         print("  %-30s %6.1f %8.2f %9.2f %9.0f %8.0f%%" %
               (name, res["top"], res["lag_push"], res["lag_hang"],
-               res["force_max"], 100 * res["force_max"] / 260000))
+               res["force_max"], 100 * res["force_max"] / PUSH_FORCE))
         if res["lag_max"] > 6.0:
             ok = False
     print()
-    print("  watchdog releases at 14.0 studs -> margin %.1fx" %
-          (14.0 / max(0.01, max(run(R, 260000, HANG, sc)["lag_max"] for _, sc in SCENARIOS))))
+    print("  watchdog releases at %.1f studs -> margin %.1fx" %
+          (STUCK_DISTANCE, STUCK_DISTANCE / max(0.01, worst_lag)))
     print("  verdict:", "the body stays on the handle" if ok else "TOO SOFT — raise Responsiveness")
+    sys.exit(0 if ok else 1)

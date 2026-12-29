@@ -62,8 +62,8 @@ local function charAnimId(character: Instance, name: string): string?
 	return nil
 end
 
-local STUCK_DISTANCE = 14 -- studs behind the grip before we give up
-local STUCK_SPEED = 18
+local STUCK_DISTANCE = C.StuckDistance -- studs behind the grip before we give up
+local STUCK_SPEED = C.StuckSpeed
 
 local CharacterCoupling = {}
 CharacterCoupling.__index = CharacterCoupling
@@ -87,6 +87,10 @@ function CharacterCoupling.new(player: Player, cart: Model, driveState): any
 	self.tracks = {}
 	self.stuckTime = 0
 	self.released = false
+	self.destroyed = false
+	self.diedConn = nil
+	self.savedWalkSpeed = nil
+	self.savedAutoRotate = nil
 	self.conns = {}
 
 	if driveState then
@@ -110,6 +114,10 @@ end
 
 -- ── Cleanup ──────────────────────────────────────────────────────────────────
 function CharacterCoupling:_clearCharacter()
+	if self.diedConn then
+		self.diedConn:Disconnect()
+		self.diedConn = nil
+	end
 	for _, inst in ipairs({ self.alignPosition, self.alignOrientation, self.rootAttachment }) do
 		if inst then
 			inst:Destroy()
@@ -131,8 +139,13 @@ function CharacterCoupling:_clearCharacter()
 
 	if self.humanoid and self.humanoid.Parent then
 		self.humanoid.PlatformStand = false
-		self.humanoid.WalkSpeed = 16
+		self.humanoid.WalkSpeed = self.savedWalkSpeed or 16
+		if self.savedAutoRotate ~= nil then
+			self.humanoid.AutoRotate = self.savedAutoRotate
+		end
 	end
+	self.savedWalkSpeed = nil
+	self.savedAutoRotate = nil
 
 	self.alignPosition = nil
 	self.alignOrientation = nil
@@ -181,6 +194,9 @@ function CharacterCoupling:_bindCharacter(character: Model)
 	task.spawn(function()
 		local humanoid = character:WaitForChild("Humanoid", 10)
 		local root = character:WaitForChild("HumanoidRootPart", 10)
+		if self.destroyed then
+			return
+		end
 		local chassis = self.cart and self.cart.PrimaryPart
 		if not humanoid or not root or not chassis then
 			warn("[CartCoupling] cannot couple: missing humanoid/root/chassis")
@@ -270,7 +286,7 @@ function CharacterCoupling:_bindCharacter(character: Model)
 		ao.Mode = Enum.OrientationAlignmentMode.TwoAttachments
 		ao.Attachment0 = attach
 		ao.Attachment1 = self.runAtt
-		ao.MaxTorque = 400000
+		ao.MaxTorque = C.OrientationMaxTorque
 		ao.Responsiveness = C.PushOrientationResponsiveness
 		ao.RigidityEnabled = false
 		ao.ReactionTorqueEnabled = false
@@ -278,6 +294,8 @@ function CharacterCoupling:_bindCharacter(character: Model)
 		self.alignOrientation = ao
 
 		-- ── hand the body over to physics ────────────────────────────────────
+		self.savedAutoRotate = humanoid.AutoRotate
+		self.savedWalkSpeed = humanoid.WalkSpeed
 		humanoid.AutoRotate = false
 		humanoid.WalkSpeed = 0
 		humanoid.PlatformStand = true -- WASD is ignored from here on
@@ -298,7 +316,7 @@ function CharacterCoupling:_bindCharacter(character: Model)
 		self.phase = "Push"
 		self:_applyPhase("Push", true)
 
-		humanoid.Died:Connect(function()
+		self.diedConn = humanoid.Died:Connect(function()
 			self:_clearCharacter()
 		end)
 	end)
@@ -306,6 +324,9 @@ end
 
 -- ── Phases ───────────────────────────────────────────────────────────────────
 function CharacterCoupling:_applyPhase(phase: string, force: boolean)
+	if self.released then
+		return -- watchdog released: stay released until rebind
+	end
 	if phase == self.phase and not force then
 		return
 	end
@@ -350,6 +371,9 @@ end
 
 -- ── Per frame ────────────────────────────────────────────────────────────────
 function CharacterCoupling:_step(dt: number)
+	if self.released or self.destroyed then
+		return
+	end
 	local humanoid, root = self.humanoid, self.root
 	if not humanoid or not root or not self.rootAttachment then
 		return
@@ -381,8 +405,8 @@ function CharacterCoupling:_step(dt: number)
 		-- lean INTO the push when throttling, roll with the corner: the two
 		-- extra "animations" asked for (accelerate / turn), done with the
 		-- constraint's own orientation instead of an asset.
-		local lean = math.clamp((d.throttle or 0) * 0.20, 0, 0.20)
-		local roll = math.clamp(-(d.slip or 0) * 0.30, -0.22, 0.22)
+		local lean = math.clamp((d.throttle or 0) * C.PushLeanMax, 0, C.PushLeanMax)
+		local roll = math.clamp(-(d.slip or 0) * C.PushRollGain, -C.PushRollMax, C.PushRollMax)
 		self.rootAttachment.CFrame = CFrame.new(0, 0, -0.35) * CFrame.Angles(-lean, 0, roll)
 	end
 
@@ -396,7 +420,7 @@ function CharacterCoupling:_step(dt: number)
 		end
 		if speed > STUCK_SPEED and distance > STUCK_DISTANCE then
 			self.stuckTime = self.stuckTime + dt
-			if self.stuckTime > 1.5 and not self.released then
+			if self.stuckTime > C.StuckTime and not self.released then
 				self.released = true
 				warn(string.format(
 					"[CartCoupling] character is %.0f studs behind at %.0f studs/s - releasing the coupling",
@@ -408,7 +432,15 @@ function CharacterCoupling:_step(dt: number)
 					self.alignOrientation.MaxTorque = 0
 				end
 				humanoid.PlatformStand = false
-				humanoid.WalkSpeed = 16
+				humanoid.WalkSpeed = self.savedWalkSpeed or 16
+				if self.savedAutoRotate ~= nil then
+					humanoid.AutoRotate = self.savedAutoRotate
+				end
+				for _, track in pairs(self.tracks) do
+					pcall(function()
+						track:Stop(0.1)
+					end)
+				end
 				if d then
 					d.couplePhase = "released"
 				end
@@ -420,6 +452,7 @@ function CharacterCoupling:_step(dt: number)
 end
 
 function CharacterCoupling:destroy()
+	self.destroyed = true
 	for _, c in ipairs(self.conns) do
 		c:Disconnect()
 	end

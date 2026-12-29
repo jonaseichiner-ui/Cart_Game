@@ -13,8 +13,8 @@ re-deriving it. Written in English on purpose. If anything here disagrees with t
 | What | A Roblox place: a voxel shopping cart with drift physics, upgrades, VFX, scoring and a pusher who rides along. |
 | Engine | Roblox (Luau). R15, R6 and Rthro avatars all work. |
 | Deliverable | `CartGame.rbxlx` in the **repository root**. Open in Studio → Play. No plugins, no uploaded assets. |
-| Version | `CartConfig.Version` in `src/shared/CartConfig.luau` (currently `0.6.3`). |
-| Place contents | 109 parts, 16 scripts, 5 folders, ~247 KB. |
+| Version | `CartConfig.Version` in `src/shared/CartConfig.luau` (currently `0.6.4`). |
+| Place contents | 109 parts, 17 scripts, 5 folders, ~247 KB. |
 | Source of truth | `src/`. `CartGame.rbxlx` is **generated** — never hand-edit it. |
 | Numbers | `src/shared/CartConfig.luau` only. No magic numbers elsewhere. |
 | Verify | `python3 tools/sim_check.py && python3 tools/coupling_check.py && python3 tools/build_place.py && python3 tools/verify_place.py` |
@@ -96,7 +96,7 @@ everything into `docs/renders/`, which is git-ignored. Do not commit PNGs; the d
 for f in $(find src -name '*.luau'); do luau-compile --binary "$f" >/dev/null || echo "FAIL $f"; done
 
 # 2. physics + coupling sims (pure Python, no Roblox)
-python3 tools/sim_check.py         # 12 assertions on the drive model
+python3 tools/sim_check.py         # 15 assertions on the drive model
 python3 tools/coupling_check.py    # does the pusher stay on the cart?
 
 # 3. regenerate everything derived from src/
@@ -110,12 +110,15 @@ Prerequisites: Python 3.9+ with `numpy`, `matplotlib`, `pillow`; `rojo` on `PATH
 `/tmp/rojo/rojo`); `luau-compile` on `PATH` (or `LUAU_COMPILE=...`, or `/tmp/luaubin/luau-compile`).
 
 **Green looks like:** `RESULT: all good` (sim), `verdict: the body stays on the handle`
-(coupling), `OK -> CartGame.rbxlx (~247 KB)`, and `checked CartGame.rbxlx: 109 parts, 16
+(coupling), `OK -> CartGame.rbxlx (~247 KB)`, and `checked CartGame.rbxlx: 109 parts, 17
 scripts, 5 folders … all checks passed` (verify, which also prints
-`compiled 16 scripts with luau-compile`).
+`compiled 17 scripts with luau-compile`).
 
-CI (`.github/workflows/ci.yml`) runs the same thing in two jobs: `sim` (numpy only) and
-`build` (downloads pinned Rojo 7.4.4 + Luau 0.640, builds, verifies, uploads the place).
+CI (`.github/workflows/ci.yml`) runs the same thing in two jobs: `sim` (Python only: sims,
+coupling, static checks) and `build` (downloads pinned Rojo 7.4.4 + Luau 0.640, builds,
+fails if the committed `CartGame.rbxlx` differs from a fresh build, verifies, uploads the place).
+Both sim scripts exit non-zero on failure. `verify_place.py` also fails (rather than skipping)
+when `luau-compile` is missing, unless `VERIFY_SKIP_COMPILE=1` is set explicitly.
 
 ---
 
@@ -147,7 +150,7 @@ Object tree in the built place:
 ReplicatedStorage.CartGame.*        (7 shared modules)
 ServerScriptService.CartGame.{CartServer, ArenaBuilder}
 StarterPlayer.StarterPlayerScripts.CartGame.{CartDrive, CharacterCoupling, CartVFXClient,
-    CartAudio, ScoreHud, DebugHud, TouchControls}
+    CartAudio, ScoreHud, DebugHud, TouchControls, DriveState}
 Workspace.{Baseplate, SpawnLocation, Ramps, CartSpawns, Carts}
 ```
 
@@ -158,7 +161,8 @@ controls are restored.
 
 **Interfaces not to break:** `CartRig.build(cframe, theme)` (Model), the `GripPush`/`GripHang`/
 `Mount_*`/`TrailL`/`TrailR` attachment names, `cart.PrimaryPart` = `Chassis`, the
-`OwnerUserId`/`OwnerName`/`CheatFlags`/`Scale` attributes, and the shape of `_G.CartDriveState`
+`OwnerUserId`/`OwnerName`/`SpawnSlot`/`CheatFlags`/`Scale` attributes, and the shape of the
+`DriveState.state` table (mirrored to `_G.CartDriveState` for debugging)
 (the HUDs read `speed/slip/drifting/grounded/hang/throttle/steer/couplePhase/coupleDistance`).
 
 ---
@@ -264,13 +268,14 @@ drift+thrusters 31.3°, afterburner peak 122.9, authority ceiling 167.
 
 | File | Responsibility |
 |---|---|
-| `CartDrive.client.luau` | The physics: 3 local forces (thrust −Z, lateral grip +X, downforce −Y), `AlignOrientation` for yaw, drift state machine, upgrades, ground/air detection, reset, publishes `_G.CartDriveState`. |
+| `CartDrive.client.luau` | The physics: 3 local forces (thrust −Z, lateral grip +X, downforce −Y), `AlignOrientation` for yaw, drift state machine, upgrades, ground/air detection, reset, publishes `DriveState.state` (plus the `_G.CartDriveState` debug mirror). |
 | `CharacterCoupling.luau` | See §5. |
 | `CartVFXClient.client.luau` | Ticks the VFX from drive state (slip, speed, grounded). |
 | `CartAudio.client.luau` | Rolling/screech/boom/whoosh; `M` mutes. |
 | `ScoreHud.client.luau` | Drift chain + airtime score with combo multiplier. |
 | `DebugHud.client.luau` | F3 overlay: speed, slip, drift, grip, ground, phase, throttle/steer, coupling. |
 | `TouchControls.client.luau` | Phone UI (drawn at the coordinates `make_ui_shot.py` renders). |
+| `DriveState.luau` | Shared mailbox for the live drive-state table (CartDrive publishes; HUDs/audio read). |
 
 ### `tools/` (Python, all runnable without Studio)
 
@@ -281,10 +286,11 @@ drift+thrusters 31.3°, afterburner peak 122.9, authority ceiling 167.
 | `geom.py` | Small software renderer: projection, Lambert shading, painter sort, contact shadows, `grid_image`. |
 | `make_renders.py` | 12 renders into `docs/renders/` (turnaround, hero, boosted, themes, VFX, scale, coupling, rig map, exploded, arena plan/3q, overview). |
 | `make_ui_shot.py` | The touch layout render. |
-| `sim_check.py` | 12 assertions on the drive model (top speed, turn direction, slip, coast-down, thrusters, afterburner + lockout, authority headroom). |
+| `sim_check.py` | 15 assertions on the drive model (top speed, turn direction, slip, coast-down, brake/reverse, steering reversal, thrusters, afterburner + lockout, authority headroom). Tunables are parsed from CartConfig.luau; the script exits non-zero on failure. |
 | `coupling_check.py` | Follow-spring simulation: trail per phase, force vs budget, watchdog margin. |
 | `build_place.py` | Writes arena JSON + a Rojo project into `.build/`, runs `rojo build` → `./CartGame.rbxlx`, deletes `.build/`. |
-| `verify_place.py` | Parses the `.rbxlx`: orthonormal CFrames, no NaNs/degenerate sizes, ramps flush, loop geometry, every script has source and **compiles**. |
+| `verify_place.py` | Parses the `.rbxlx`: orthonormal CFrames, no NaNs/degenerate sizes, ramps flush, loop geometry, every script has source and **compiles** (fails if `luau-compile` is missing, unless `VERIFY_SKIP_COMPILE=1`). |
+| `static_checks.py` | Cross-file invariants: every `CartMounts` target resolves to a real mount, no double-prefixed mount names, no dead CartConfig keys, DriveState contract present. |
 
 ---
 

@@ -48,11 +48,18 @@ cartsFolder.ChildAdded:Connect(function(cart)
 end)
 cartsFolder.ChildRemoved:Connect(untrack)
 
+local VFX_MAX_DISTANCE = 400 -- studs from the camera; beyond this, skip the per-frame work
+
 RunService.RenderStepped:Connect(function(dt)
+	local cam = workspace.CurrentCamera
+	local camPos = cam and cam.CFrame.Position
 	for cart in pairs(tracked) do
 		if cart.Parent then
-			CartVFX.update(cart, dt)
-			CartWheels.update(cart, dt)
+			local chassis = cart.PrimaryPart
+			if not camPos or not chassis or (chassis.Position - camPos).Magnitude <= VFX_MAX_DISTANCE then
+				CartVFX.update(cart, dt)
+				CartWheels.update(cart, dt)
+			end
 		else
 			untrack(cart)
 		end

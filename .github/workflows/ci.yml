@@ -18,11 +18,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install numpy
-      - name: Drive model (12 assertions)
+      - run: pip install -r requirements.txt
+      - name: Drive model (15 assertions)
         run: python3 tools/sim_check.py
       - name: Follow spring (does the pusher stay on the cart?)
         run: python3 tools/coupling_check.py
+      - name: Cross-file invariants (mount names, dead config, DriveState)
+        run: python3 tools/static_checks.py
 
   build:
     name: build the place from src/ and verify it
@@ -48,11 +50,13 @@ jobs:
           curl -fsSL -o luau.zip \
             "https://github.com/luau-lang/luau/releases/download/${LUAU_VERSION}/luau-ubuntu.zip"
           unzip -o luau.zip -d /usr/local/bin
-          chmod +x /usr/local/bin/luau-compile /usr/local/bin/luau-analyze
+          chmod +x /usr/local/bin/luau-compile
           luau-compile --version || true
-      - run: pip install numpy matplotlib pillow
+      - run: pip install -r requirements.txt
       - name: Build
         run: python3 tools/build_place.py
+      - name: Committed place matches src/ (rebuild if this fails)
+        run: git diff --exit-code CartGame.rbxlx
       - name: Verify (CFrames, ramps, loop continuity, compile every script)
         run: python3 tools/verify_place.py
       - name: Renders still match the config (fails if they drifted)

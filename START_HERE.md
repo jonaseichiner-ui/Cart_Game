@@ -12,7 +12,7 @@ upgrade system, VFX, scoring, and a character who rides along behind it.
 ## If you only want to play it
 
 Open **`CartGame.rbxlx`** in Roblox Studio → press **Play**. Nothing else is required: no
-plugins, no uploaded assets, no setup. The arena, the carts and all 16 scripts build
+plugins, no uploaded assets, no setup. The arena, the carts and all 17 scripts build
 themselves at runtime.
 
 That single file is the whole game. Everything else in this archive is the source it was
@@ -51,8 +51,8 @@ from `.github/workflows/`.
 | `AGENTS.md` · `README.md` · `START_HERE.md` · `CHANGELOG.md` · `LICENSE` · `.gitignore` · `default.project.json` | root |
 | `CartConfig.luau` · `CartRig.luau` · `CartWheels.luau` · `CartUpgrades.luau` · `CartVFX.luau` · `CartMounts.luau` · `InputRelay.luau` | `src/shared/` |
 | `CartServer.server.luau` · `ArenaBuilder.luau` | `src/server/` |
-| `CartDrive.client.luau` · `CharacterCoupling.luau` · `CartVFXClient.client.luau` · `CartAudio.client.luau` · `ScoreHud.client.luau` · `DebugHud.client.luau` · `TouchControls.client.luau` | `src/client/` |
-| `rig_def.py` · `arena_def.py` · `geom.py` · `make_renders.py` · `make_ui_shot.py` · `sim_check.py` · `coupling_check.py` · `build_place.py` · `verify_place.py` | `tools/` |
+| `CartDrive.client.luau` · `CharacterCoupling.luau` · `CartVFXClient.client.luau` · `CartAudio.client.luau` · `ScoreHud.client.luau` · `DebugHud.client.luau` · `TouchControls.client.luau` · `DriveState.luau` | `src/client/` |
+| `rig_def.py` · `arena_def.py` · `geom.py` · `make_renders.py` · `make_ui_shot.py` · `sim_check.py` · `coupling_check.py` · `build_place.py` · `verify_place.py` · `static_checks.py` | `tools/` |
 | `ci.yml` | `.github/workflows/` |
 | generated renders (git-ignored, created on demand) | `docs/renders/` |
 
@@ -62,7 +62,7 @@ from `.github/workflows/`.
 
 ```bash
 pip install numpy matplotlib pillow
-python3 tools/sim_check.py         # 12 assertions on the drive model
+python3 tools/sim_check.py         # 15 assertions on the drive model
 python3 tools/coupling_check.py    # does the pusher stay on the cart?
 python3 tools/build_place.py       # rebuilds CartGame.rbxlx (needs `rojo` on PATH)
 python3 tools/verify_place.py      # parses + compiles the whole place
@@ -80,7 +80,7 @@ There are **no images** in this repository. Renders are generated on demand by
 
 | | |
 |---|---|
-| Version | 0.6.3 (`CartConfig.Version`) |
-| Place contents | 109 parts, 16 scripts, 5 folders, ~247 KB |
+| Version | 0.6.4 (`CartConfig.Version`) |
+| Place contents | 109 parts, 17 scripts, 5 folders, ~247 KB |
 | Engine | Roblox / Luau, `--!nonstrict`, R15 · R6 · Rthro |
 | License | MIT |

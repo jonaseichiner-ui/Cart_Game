@@ -23,6 +23,7 @@ local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local CartConfig = require(ReplicatedStorage:WaitForChild("CartGame"):WaitForChild("CartConfig"))
+local DriveState = require(script.Parent:WaitForChild("DriveState"))
 local A = CartConfig.Audio
 
 if not A.Enabled then
@@ -34,6 +35,7 @@ local cartsFolder = workspace:WaitForChild("Carts")
 
 local sounds = {}
 local ready = false
+local boundCart = nil
 local muted = false
 
 local function masterVol(): number
@@ -92,10 +94,13 @@ local function bindTo(cart: Model)
 		return
 	end
 	for _, s in pairs(sounds) do
-		if s and s.Parent then
-			s:Destroy()
+		if s then
+			pcall(function()
+				s:Destroy()
+			end)
 		end
 	end
+	table.clear(sounds)
 
 	sounds.roll = makeSound("Roll", chassis, A.Roll, true)
 	sounds.drift = makeSound("Drift", chassis, A.Drift, true)
@@ -104,6 +109,7 @@ local function bindTo(cart: Model)
 	sounds.score = makeSound("Score", chassis, A.Score, false)
 
 	ready = true
+	boundCart = cart
 end
 
 local function lerp(a: number, b: number, t: number): number
@@ -144,7 +150,9 @@ task.spawn(function()
 				break
 			end
 		end
-		if own and (not sounds.roll or not sounds.roll.Parent) then
+		-- Rebind only when the cart itself changes. (Keying off a sound's Parent
+		-- looped forever when a sound failed to load and was destroyed.)
+		if own and boundCart ~= own then
 			bindTo(own)
 		end
 		task.wait(1)
@@ -157,7 +165,7 @@ local prevGrounded = true
 local lastPopupId = 0
 
 RunService.RenderStepped:Connect(function(dt)
-	local d = _G.CartDriveState
+	local d = DriveState.state or _G.CartDriveState
 	if not ready or not d or not d.cart then
 		return
 	end

@@ -103,7 +103,7 @@ local function insideStick(pos: Vector2): boolean
 end
 
 UserInputService.InputBegan:Connect(function(inputObj, processed)
-	if processed or inputObj.UserInputType ~= Enum.UserInputType.Touch then
+	if processed or (inputObj.UserInputType ~= Enum.UserInputType.Touch and inputObj.UserInputType ~= Enum.UserInputType.MouseButton1) then
 		return
 	end
 	if not stickTouch and insideStick(Vector2.new(inputObj.Position.X, inputObj.Position.Y)) then
@@ -115,6 +115,16 @@ end)
 UserInputService.InputChanged:Connect(function(inputObj)
 	if inputObj == stickTouch then
 		updateStick(Vector2.new(inputObj.Position.X, inputObj.Position.Y))
+	end
+end)
+
+-- Release: forget the touch, zero the steer and recentre the knob.
+-- (Without this the last deflection steered the cart forever.)
+UserInputService.InputEnded:Connect(function(inputObj)
+	if inputObj == stickTouch then
+		stickTouch = nil
+		stickKnob.Position = UDim2.new(0.5, 0, 0.5, 0)
+		InputRelay.steer = 0
 	end
 end)
 
