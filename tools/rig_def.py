@@ -304,8 +304,8 @@ def build_cart(detail="Medium", origin=(0.0, 0.0, 0.0), theme="Classic", include
     A("TrailR", (half_w - 0.05, floor_y - 0.2, wheel_z), "vfx")
     A("Mount_Handle", (0, hy + 0.14, half_l - 0.1))
     A("Mount_Front", (0, floor_y + 0.2, -half_l - 0.06))
-    A("Mount_Left", (-half_w - 0.06, floor_y + 0.55, 0))
-    A("Mount_Right", (half_w + 0.06, floor_y + 0.55, 0))
+    A("Mount_Left", (-half_w - 0.14, floor_y + 0.55, 0))
+    A("Mount_Right", (half_w + 0.14, floor_y + 0.55, 0))
     A("Mount_Top", (0, top_y + 0.1, 0))
     A("Mount_Belt", (0, floor_y + 0.1, 0))
 

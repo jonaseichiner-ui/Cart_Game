@@ -59,16 +59,20 @@ local function readGamepad(): (number, number, boolean)
 				throttle = throttle - obj.Position.Y
 			end
 		end
+		-- buttons must be checked on the SAME pad the sticks came from;
+		-- hard-coding Gamepad1 silently ignored pads 2-4.
+		if UserInputService:IsGamepadButtonDown(pad, Enum.KeyCode.ButtonA)
+			or UserInputService:IsGamepadButtonDown(pad, Enum.KeyCode.ButtonR2) then
+			throttle = math.max(throttle, 1)
+		end
+		if UserInputService:IsGamepadButtonDown(pad, Enum.KeyCode.ButtonB)
+			or UserInputService:IsGamepadButtonDown(pad, Enum.KeyCode.ButtonL2) then
+			throttle = math.min(throttle, -1)
+		end
+		if UserInputService:IsGamepadButtonDown(pad, Enum.KeyCode.ButtonL1) then
+			drift = true
+		end
 	end
-	if UserInputService:IsGamepadButtonDown(Enum.UserInputType.Gamepad1, Enum.KeyCode.ButtonA)
-		or UserInputService:IsGamepadButtonDown(Enum.UserInputType.Gamepad1, Enum.KeyCode.ButtonR2) then
-		throttle = math.max(throttle, 1)
-	end
-	if UserInputService:IsGamepadButtonDown(Enum.UserInputType.Gamepad1, Enum.KeyCode.ButtonB)
-		or UserInputService:IsGamepadButtonDown(Enum.UserInputType.Gamepad1, Enum.KeyCode.ButtonL2) then
-		throttle = math.min(throttle, -1)
-	end
-	drift = UserInputService:IsGamepadButtonDown(Enum.UserInputType.Gamepad1, Enum.KeyCode.ButtonL1)
 	return steer, math.clamp(throttle, -1, 1), drift
 end
 
@@ -110,7 +114,14 @@ local function readInput(dt)
 		end
 
 		tBoost = isDown(F.BoostKey)
-			or UserInputService:IsGamepadButtonDown(Enum.UserInputType.Gamepad1, Enum.KeyCode.ButtonY)
+		if not tBoost then
+			for _, pad in ipairs(UserInputService:GetConnectedGamepads()) do
+				if UserInputService:IsGamepadButtonDown(pad, Enum.KeyCode.ButtonY) then
+					tBoost = true
+					break
+				end
+			end
+		end
 
 		-- touch controls write into InputRelay; keyboard/pad always wins by max()
 		if InputRelay.active then
@@ -760,6 +771,7 @@ local function bind(cart: Model)
 		driveState.hang = speed > P.AirSpeedForHang
 		driveState.throttle = input.throttle
 		driveState.brake = input.brake
+		driveState.steer = input.steer
 		driveState.vy = vel.Y
 
 		-- report score/best to the server (persistence) a few times a minute
@@ -896,8 +908,11 @@ RunService:BindToRenderStep("CartCamera", Enum.RenderPriority.Camera.Value + 1, 
 		local flatLook = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
 		local yawTarget = 0
 		if flatVel.Magnitude > 6 and flatLook.Magnitude > 0.01 then
+			-- signed angle from the view direction to the velocity; yaw the
+			-- camera TOWARD the velocity (look-ahead), so negate the
+			-- velocity->look angle atan2 gives.
 			local signed = math.atan2(flatVel:Cross(flatLook.Unit).Y, flatVel.Unit:Dot(flatLook.Unit))
-			yawTarget = math.clamp(signed * 0.16, -0.2, 0.2)
+			yawTarget = math.clamp(-signed * 0.16, -0.2, 0.2)
 		end
 		camYawSmooth = camYawSmooth + (yawTarget - camYawSmooth) * math.clamp(dt * 3, 0, 1)
 		if math.abs(camYawSmooth) > 0.0005 then
