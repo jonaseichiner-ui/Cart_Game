@@ -226,7 +226,7 @@ The loop's **inner surface is flush with the ground at the entry** (no lip) and 
 | Cart height | 0.03 … 3.96 studs |
 | `GripPush` / `GripHang` | `(0, 3.15, 3.0)` / `(0, 2.55, 3.97)` (world, **not** scaled) |
 | `Mount_Handle` | `(0, 4.17, 2.1)` |
-| `Mount_Front` / `Mount_Left` / `Mount_Right` | `(0, 1.74, −2.34)` / `(−1.67, 2.27, 0)` / `(1.67, 2.27, 0)` |
+| `Mount_Front` / `Mount_Left` / `Mount_Right` | `(0, 1.74, −2.34)` / `(−1.79, 2.27, 0)` / `(1.79, 2.27, 0)` |
 | `Mount_Top` / `Mount_Belt` | `(0, 3.76, 0)` / `(0, 1.59, 0)` |
 | `TrailL` / `TrailR` | `(∓1.5, 1.14, 1.62)` |
 | Top speed / accel / brake | 96 / 145 / 132 studs/s² |

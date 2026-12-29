@@ -118,35 +118,45 @@ def main():
         },
         "Sky": {
             "$className": "Sky",
-            "CelestialBodiesShown": True,
-            "MoonAngularSize": 8,
-            "StarCount": 3000,
+            "$properties": {
+                "CelestialBodiesShown": True,
+                "MoonAngularSize": 8,
+                "StarCount": 3000,
+            },
         },
         "Atmosphere": {
             "$className": "Atmosphere",
-            "Density": 0.3,
-            "Offset": 0.25,
-            "Color": [0.75, 0.82, 0.95],
-            "Glare": 0.15,
-            "Haze": 1.2,
+            "$properties": {
+                "Density": 0.3,
+                "Offset": 0.25,
+                "Color": [0.75, 0.82, 0.95],
+                "Glare": 0.15,
+                "Haze": 1.2,
+            },
         },
         "BloomEffect": {
             "$className": "BloomEffect",
-            "Intensity": 0.35,
-            "Size": 18,
-            "Threshold": 0.9,
+            "$properties": {
+                "Intensity": 0.35,
+                "Size": 18,
+                "Threshold": 0.9,
+            },
         },
         "ColorCorrectionEffect": {
             "$className": "ColorCorrectionEffect",
-            "Brightness": 0.02,
-            "Contrast": 0.06,
-            "Saturation": 0.1,
-            "TintColor": [1, 0.98, 0.94],
+            "$properties": {
+                "Brightness": 0.02,
+                "Contrast": 0.06,
+                "Saturation": 0.1,
+                "TintColor": [1, 0.98, 0.94],
+            },
         },
         "SunRaysEffect": {
             "$className": "SunRaysEffect",
-            "Intensity": 0.07,
-            "Spread": 0.75,
+            "$properties": {
+                "Intensity": 0.07,
+                "Spread": 0.75,
+            },
         },
     }
 
