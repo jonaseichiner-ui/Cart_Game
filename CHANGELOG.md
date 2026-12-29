@@ -3,6 +3,16 @@
 All notable changes to CartGame, newest first. The authoritative version string is
 `CartConfig.Version` in `src/shared/CartConfig.luau`.
 
+## Unreleased — repository layout
+
+- Restored the folder tree the tools, Rojo and CI already expected: Luau sources into
+  `src/{shared,server,client}/`, Python tools into `tools/`, and CI into
+  `.github/workflows/ci.yml` (GitHub only discovers it there). `CartGame.rbxlx` stays at the
+  root and is unchanged — this is a layout-only change, no gameplay or script edits.
+- Renamed `gitignore` → `.gitignore` (the leading dot had been lost, so the ignores for
+  `.build/`, `docs/renders/`, `__pycache__/` etc. were never in effect), and created
+  `docs/renders/` for generated renders.
+
 ## v0.6.3 — no binaries, full handover
 
 - **No images in the repository.** The 13 renders and the two concept images are gone; the
