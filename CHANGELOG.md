@@ -3,12 +3,39 @@
 All notable changes to CartGame, newest first. The authoritative version string is
 `CartConfig.Version` in `src/shared/CartConfig.luau`.
 
-## Unreleased — repository layout
+## v0.8.0 — avatar-driven hand coupling
+
+- Replaced engine/afterburner/thruster propulsion and scripted steering yaw with
+  two force-limited hand contacts. The average handle force pushes/brakes and the
+  difference steers; the avatar receives the paired opposite reaction.
+- Added push/hang hand grips, contact hysteresis, a lost-grip watchdog, R6 hand
+  discovery, avatar-only stance stabilization, and a separate primary-axis
+  ground-normal stability constraint.
+- Removed the old root-follow drive and upgrade force state. Cargo, bumper guard,
+  and handle gear are now cosmetic accessories; delivery requires cargo aboard.
+- Updated speed/contact VFX, audio mixing, touch/HUD readouts, and the generated
+  arena's separated ±55 launch lanes. Added source/geometry parity checks to the
+  real place verifier.
+- Corrected ground/zone/camera query exclusions and the one-attachment stability
+  goal axes; kept yaw physical. Added root-only avatar fallback contacts and
+  aligned the runtime caster cylinders with their X-axle spin/preview geometry.
+- Fixed the deep-hunt regression where environment forces mixed world and
+  attachment-local coordinates; drag, grip, downforce, and boosts now follow the
+  measured basis on slopes and in the loop.
+- Cleared latched touch/drive input on focus loss, stopped stale audio loops on
+  rebind, and added replicated remote-cart audio/VFX impact and bell events.
+  Theme cycling is server-authoritative with revisioned updates and reliable
+  palette recoloring.
+- Validation: 14 reduced drive assertions, coupling scenarios, static checks,
+  Rojo build, and compilation of all 17 embedded scripts. Studio playtesting is
+  still required for feel and network behavior.
+
+## Repository layout (included in v0.8.0)
 
 - Restored the folder tree the tools, Rojo and CI already expected: Luau sources into
   `src/{shared,server,client}/`, Python tools into `tools/`, and CI into
-  `.github/workflows/ci.yml` (GitHub only discovers it there). `CartGame.rbxlx` stays at the
-  root and is unchanged — this is a layout-only change, no gameplay or script edits.
+  `.github/workflows/ci.yml` (GitHub only discovers it there). `CartGame.rbxlx` stays at
+  the root; gameplay and script changes are listed in the v0.8.0 section above.
 - Renamed `gitignore` → `.gitignore` (the leading dot had been lost, so the ignores for
   `.build/`, `docs/renders/`, `__pycache__/` etc. were never in effect), and created
   `docs/renders/` for generated renders.

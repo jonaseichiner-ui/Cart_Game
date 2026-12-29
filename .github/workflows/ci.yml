@@ -19,9 +19,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - name: Drive model (15 assertions)
+      - name: Drive model (14 assertions)
         run: python3 tools/sim_check.py
-      - name: Follow spring (does the pusher stay on the cart?)
+      - name: Two-hand coupling (contact and force budgets)
         run: python3 tools/coupling_check.py
       - name: Cross-file invariants (mount names, dead config, DriveState)
         run: python3 tools/static_checks.py
@@ -36,12 +36,13 @@ jobs:
           python-version: "3.12"
       - name: Install Rojo
         env:
-          ROJO_VERSION: "7.4.4"
+          # npm's official build mirrors the Rojo 7.6.1 Linux release.
+          ROJO_VERSION: "1.0.2-rojo7.6.1"
         run: |
-          curl -fsSL -o rojo.zip \
-            "https://github.com/rojo-rbx/rojo/releases/download/v${ROJO_VERSION}/rojo-${ROJO_VERSION}-linux-x86_64.zip"
-          unzip -o rojo.zip rojo -d /usr/local/bin
-          chmod +x /usr/local/bin/rojo
+          npm pack rojo@${ROJO_VERSION}
+          tar -xzf rojo-${ROJO_VERSION}.tgz -C /tmp
+          install -m 0755 /tmp/package/bin/linux/rojo /usr/local/bin/rojo
+          rm -f rojo-${ROJO_VERSION}.tgz
           rojo --version
       - name: Install Luau (needed by verify_place.py)
         env:

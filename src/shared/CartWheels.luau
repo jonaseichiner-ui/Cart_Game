@@ -131,7 +131,9 @@ function CartWheels.update(cart: Model, dt: number?)
 
 		caster.steer.Transform = CFrame.Angles(0, caster.angle + shimmy, 0)
 		if caster.spin then
-			caster.spin.Transform = CFrame.Angles(caster.spinAngle, 0, 0)
+			-- CartRig rotates each cylinder's local Y onto the X axle. Spin
+			-- around that local Y axis, not around a tipping local X axis.
+			caster.spin.Transform = CFrame.Angles(0, caster.spinAngle, 0)
 		end
 	end
 
@@ -168,8 +170,17 @@ function CartWheels.update(cart: Model, dt: number?)
 		local rattleP = math.sin(now * 53) * 0.006 * rattleAmt
 		local rattleR = math.cos(now * 47) * 0.006 * rattleAmt
 
+		-- CartDrive's lean/wobble is presentation only. Feed it into the visual
+		-- basket motor rather than fighting the chassis' physical yaw with an
+		-- all-axes orientation constraint.
+		local ownerState = _G.CartDriveState
+		local visualPitch = ownerState and ownerState.cart == cart and (ownerState.pitch or 0) or 0
+		local visualRoll = ownerState and ownerState.cart == cart and (ownerState.roll or 0) or 0
+		local visualWobble = ownerState and ownerState.cart == cart and (ownerState.wobble or 0) or 0
+		local wobblePitch = visualWobble * math.sin(now * 21) * 0.6
 		data.basketMotor.Transform = CFrame.new(0, -data.flexY * 0.5, 0)
-			* CFrame.Angles(data.flexPitch + rattleP, 0, data.flexRoll + rattleR)
+			* CFrame.Angles(data.flexPitch + rattleP + visualPitch * 0.35 + wobblePitch,
+				0, data.flexRoll + rattleR + visualRoll * 0.35 + wobblePitch)
 		* CFrame.Angles(data.flexY * 0.35, 0, 0)
 
 		-- cargo jiggle: looser, phase-offset bounce on the same excitation

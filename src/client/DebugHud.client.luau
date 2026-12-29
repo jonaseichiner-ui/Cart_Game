@@ -17,9 +17,6 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local CartConfig = require(ReplicatedStorage:WaitForChild("CartGame"):WaitForChild("CartConfig"))
 local DriveState = require(script.Parent:WaitForChild("DriveState"))
-if not CartConfig.Debug then
-	return
-end
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -36,7 +33,7 @@ label.BackgroundTransparency = 0.35
 label.BackgroundColor3 = Color3.fromRGB(12, 14, 18)
 label.BorderSizePixel = 0
 label.Position = UDim2.new(0, 12, 0, 12)
-label.Size = UDim2.new(0, 240, 0, 150)
+label.Size = UDim2.new(0, 280, 0, 190)
 label.Font = Enum.Font.Code
 label.TextSize = 15
 label.TextColor3 = Color3.fromRGB(120, 255, 190)
@@ -45,7 +42,9 @@ label.TextYAlignment = Enum.TextYAlignment.Top
 label.Text = ""
 label.Parent = gui
 
-local visible = true
+-- The config chooses the default; F3 remains available to players and tuners.
+local visible = CartConfig.Debug
+label.Visible = visible
 UserInputService.InputBegan:Connect(function(inputObj, processed)
 	if processed then
 		return
@@ -72,17 +71,22 @@ RunService.RenderStepped:Connect(function()
 		grip = P.GripLatAir
 	end
 	label.Text = string.format(
-		"SPD    %5.1f / %d\nSLIP   %5.2f rad\nDRIFT  %s\nGRIP   %.1f\nGROUND %s\nPHASE  %s\nTHROT  %.2f  STEER %.2f\nCOUPLE %s  %.1f studs",
+		"SPD    %5.1f / %d  YAW %5.2f\nSLIP   %5.2f rad  DRIFT %s\nGRIP   %.1f  GROUND %s\nPHASE  %s  CONTACT %s\nHANDS  L %.1f  R %.1f\nPUSH   %.2f  STEER %.2f\nANIM   %s  x%.2f\nCOUPLE %.1f studs",
 		d.speed or 0,
 		P.MaxSpeed,
+		d.yawRate or 0,
 		d.slip or 0,
 		tostring(d.drifting),
 		grip,
 		tostring(d.grounded),
-		d.hang and "HANG" or "PUSH",
-		d.throttle or 0,
-		d.steer or 0,
 		tostring(d.couplePhase or "?"),
+		d.gripEngaged and "YES" or "NO",
+		d.gripLeft or 0,
+		d.gripRight or 0,
+		d.pushEffort or 0,
+		d.steer or 0,
+		tostring(d.animationState or "?"),
+		d.animationSpeed or 0,
 		d.coupleDistance or 0
 	)
 end)

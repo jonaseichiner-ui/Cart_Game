@@ -10,7 +10,7 @@
 	NOTE ON AUTHORITY
 	This is a prototype: the owner's client is authoritative over its own cart.
 	Before shipping, validate the cart's speed/position on the server (easy first
-	step: sample AssemblyLinearVelocity at 2 Hz and snapshot-reset obvious cheats).
+	step: sample AssemblyLinearVelocity at 4 Hz and snapshot-reset obvious cheats).
 ]]
 
 local Players = game:GetService("Players")
@@ -40,6 +40,7 @@ end)
 local bestByPlayer: { [Player]: number } = {}
 local pointsByPlayer: { [Player]: number } = {}
 local themeByPlayer: { [Player]: string } = {}
+local themeRevisionByPlayer: { [Player]: number } = {}
 local lastSaveAt: { [Player]: number } = {}
 local ALLOWED_THEMES = { Classic = true, Rusty = true, Neon = true, MallCop = true }
 
@@ -49,18 +50,39 @@ end
 
 local function applyThemeToCart(cart, themeName)
 	local palettes = CartConfig.Rig.Themes or {}
-	local classic = palettes.Classic
+	local currentName = cart:GetAttribute("Theme") or "Classic"
+	local current = palettes[currentName] or palettes.Classic
 	local target = palettes[themeName]
-	if not classic or not target then
+	if not current or not target then
 		return false
 	end
 	for _, d in ipairs(cart:GetDescendants()) do
 		if d:IsA("BasePart") then
-			for key, classicColor in pairs(classic) do
-				if d.Color == classicColor and target[key] then
-					d.Color = target[key]
+			local paletteKey = nil
+			-- Prefer the advertised current palette, but fall back to every
+			-- palette: a fast second theme press can arrive before the old
+			-- attribute replication catches up with the parts already recolored.
+			for key, color in pairs(current) do
+				if d.Color == color then
+					paletteKey = key
 					break
 				end
+			end
+			if not paletteKey then
+				for _name, palette in pairs(palettes) do
+					for key, color in pairs(palette) do
+						if d.Color == color then
+							paletteKey = key
+							break
+						end
+					end
+					if paletteKey then
+						break
+					end
+				end
+			end
+			if paletteKey and target[paletteKey] then
+				d.Color = target[paletteKey]
 			end
 		end
 	end
@@ -169,13 +191,53 @@ metaRemote.OnServerEvent:Connect(function(player, payload)
 			end
 		end
 		saveMeta(player, false)
-	elseif payload.kind == "theme" then
-		local themeName = payload.theme
-		if type(themeName) == "string" and ALLOWED_THEMES[themeName] then
-			themeByPlayer[player] = themeName
-			local cart = cartOf(player)
-			if cart then
-				applyThemeToCart(cart, themeName)
+	elseif payload.kind == "impact" then
+		-- Impact is cosmetic, but it still needs a server-replicated event:
+		-- client-written attributes are only a local prediction channel.
+		local cart = cartOf(player)
+		local impactId = tonumber(payload.impactId)
+		local strength = tonumber(payload.strength)
+		if cart and type(impactId) == "number" and impactId > 0 and impactId < 1000000000
+			and type(strength) == "number" and strength == strength then
+			impactId = math.floor(impactId)
+			strength = math.clamp(strength, 0.1, 1)
+			cart:SetAttribute("ImpactId", impactId)
+			cart:SetAttribute("ImpactStrength", strength)
+			metaRemote:FireAllClients({
+				kind = "impact", ownerUserId = player.UserId,
+				impactId = impactId, strength = strength,
+			})
+		end
+	elseif payload.kind == "bell" then
+		if cartOf(player) then
+			metaRemote:FireAllClients({ kind = "bell", ownerUserId = player.UserId })
+		end
+	elseif payload.kind == "themeCycle" then
+		-- Cycle from the server's current choice, not a possibly stale client
+		-- attribute. Each request gets a revision so late acknowledgements cannot
+		-- overwrite a newer theme on any client.
+		local cart = cartOf(player)
+		local current = themeByPlayer[player]
+			or (cart and cart:GetAttribute("Theme"))
+			or CartConfig.Rig.DefaultTheme or "Classic"
+		local order = CartConfig.Rig.ThemeOrder or { "Classic", "Rusty", "Neon", "MallCop" }
+		if #order > 0 then
+			local index = 0
+			for i, name in ipairs(order) do
+				if name == current then
+					index = i
+					break
+				end
+			end
+			local nextTheme = order[(index % #order) + 1]
+			themeByPlayer[player] = nextTheme
+			local revision = (themeRevisionByPlayer[player] or 0) + 1
+			themeRevisionByPlayer[player] = revision
+			if cart and applyThemeToCart(cart, nextTheme) then
+				metaRemote:FireAllClients({
+					kind = "themeApplied", ownerUserId = player.UserId,
+					theme = nextTheme, revision = revision,
+				})
 			end
 			saveMeta(player, true)
 		end
@@ -192,7 +254,7 @@ local function createCartAudio(cart: Model)
 	local A = CartConfig.Audio
 	local beds = {
 		{ "Roll", A.Roll, true }, { "Drift", A.Drift, true },
-		{ "Boost", A.Boost, true }, { "Wind", A.Wind, true },
+		{ "Wind", A.Wind, true },
 		{ "Impact", A.Impact, false }, { "Bell", A.Bell, false },
 	}
 	for _, entry in ipairs(beds) do
@@ -477,8 +539,8 @@ local function spawnCartFor(player: Player): Model
 	model:SetAttribute("OwnerName", player.Name)
 	model.Parent = cartsFolder
 
-	-- First mountable upgrade. Geometry is replicated to everyone; the force it
-	-- produces is applied by that player's own client.
+	-- Non-engine cosmetic accessories only. The avatar supplies all player-driven
+	-- propulsion and steering forces on the owning client.
 	CartUpgrades.installAll(model)
 	createCartAudio(model)
 
@@ -538,11 +600,11 @@ Players.PlayerRemoving:Connect(function(player)
 	bestByPlayer[player] = nil
 	pointsByPlayer[player] = nil
 	themeByPlayer[player] = nil
+	themeRevisionByPlayer[player] = nil
 	lastSaveAt[player] = nil
 	allocatedSlots[player] = nil
 	local cart = cartsFolder:FindFirstChild(cartNameFor(player))
 	if cart then
-		CartUpgrades.forget(cart :: Model)
 		lastPos[cart] = nil
 		violations[cart] = nil
 		lastTripAt[cart] = nil
@@ -573,9 +635,7 @@ end)
 -- anti-cheat: it catches absurd speed and teleports, and snapshots the cart
 -- back if a player gets three strikes.
 if AU.Enabled then
-	local maxSpeed = CartConfig.Physics.MaxSpeed
-		+ (CartConfig.Upgrades.Afterburner.Enabled and CartConfig.Upgrades.Afterburner.MaxSpeedBonus or 0)
-		+ AU.SpeedTolerance
+	local maxSpeed = CartConfig.Physics.MaxSpeed + AU.SpeedTolerance
 
 	task.spawn(function()
 		local interval = 1 / math.max(AU.SampleRate, 1)

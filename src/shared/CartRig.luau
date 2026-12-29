@@ -409,11 +409,15 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 
 			-- Wheel: driven by its own Motor6D so it can spin.
 			local wheelCF = base * scaledCF(CFrame.new(px, wheelY, wz))
+			-- Roblox cylinders run along local Y. Rotate local Y onto the cart's
+			-- X axle and swap the size axes so the tire has the rendered width and
+			-- diameter (the Python rig uses the equivalent X-axis prism).
+			local wheelAxleCF = wheelCF * CFrame.Angles(0, 0, math.pi / 2)
 			local wheel = Instance.new("Part")
 			wheel.Name = "Wheel" .. suffix
 			wheel.Shape = Enum.PartType.Cylinder
-			wheel.Size = scaledSize(Vector3.new(R.WheelWidth, R.WheelRadius * 2, R.WheelRadius * 2))
-			wheel.CFrame = wheelCF
+			wheel.Size = scaledSize(Vector3.new(R.WheelRadius * 2, R.WheelWidth, R.WheelRadius * 2))
+			wheel.CFrame = wheelAxleCF
 			wheel.Color = C.Tire
 			wheel.Material = Enum.Material.Rubber
 			wheel.Anchored = false
@@ -431,8 +435,8 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 
 			-- hub disc, proud of the tire so it reads at distance
 			local hub = smoothPart("WheelHub" .. suffix,
-				scaledSize(Vector3.new(R.WheelWidth * 1.14, R.WheelRadius * 0.92, R.WheelRadius * 0.92)),
-				wheelCF, C.Hub, model, Enum.Material.Metal, 0.4)
+				scaledSize(Vector3.new(R.WheelRadius * 0.92, R.WheelWidth * 1.14, R.WheelRadius * 0.92)),
+				wheelAxleCF, C.Hub, model, Enum.Material.Metal, 0.4)
 			hub.Shape = Enum.PartType.Cylinder
 			weldTo(hub, wheel)
 
@@ -483,10 +487,21 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 		return (worldHeight - R.RideHeight * S) / S
 	end
 
-	attachment("Thrust", CFrame.new(0, 0, 0))
+	attachment("DriveAnchor", CFrame.new(0, 0, 0))
+	-- Separate up-axis anchor for slope stabilization. Keeping this off
+	-- DriveAnchor lets AlignOrientation leave yaw free for differential hands.
+	local stabilityAnchor = attachment("StabilityAnchor", CFrame.new(0, 0, 0))
+	stabilityAnchor.Axis = Vector3.yAxis
+	stabilityAnchor.SecondaryAxis = Vector3.new(0, 0, -1)
 	-- Where the pusher's CHEST is held, per phase (see CharacterCoupling).
 	attachment("GripPush", CFrame.new(0, gripY(R15_CHEST), halfL + 0.5))
 	attachment("GripHang", CFrame.new(0, gripY(R15_CHEST_HANG), halfL + 1.15))
+	-- Two real hand contacts on the handle. These are attachments, not extra
+	-- colliders: the chassis remains the cart's only physics collider.
+	attachment("GripLeft", CFrame.new(-halfW + 0.3, hy, halfL - 0.1))
+	attachment("GripRight", CFrame.new(halfW - 0.3, hy, halfL - 0.1))
+	attachment("GripHangLeft", CFrame.new(-halfW + 0.3, gripY(R15_CHEST_HANG), halfL + 1.15))
+	attachment("GripHangRight", CFrame.new(halfW - 0.3, gripY(R15_CHEST_HANG), halfL + 1.15))
 	-- Trail ribbon anchors (rear lower corners).
 	attachment("TrailL", CFrame.new(-halfW + 0.05, floorY - 0.2, wheelZ))
 	attachment("TrailR", CFrame.new(halfW - 0.05, floorY - 0.2, wheelZ))

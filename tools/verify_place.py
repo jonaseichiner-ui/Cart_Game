@@ -5,7 +5,9 @@ verify_place.py — sanity-checks the built place file without Studio.
   * every Part CFrame rotation is orthonormal (catches broken ramp matrices)
   * no degenerate sizes, no NaNs
   * ramps actually touch the ground at their low edge
-  * every script has source, and that source COMPILES with luau-compile
+  * every script has source, that source COMPILES with luau-compile, and the
+    embedded files match src/ exactly
+  * every static part transform and size matches tools/arena_def.py
 
 Run:  python3 tools/verify_place.py [path/to/CartGame.rbxlx]
 """
@@ -20,6 +22,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent   # repository root
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+_arena = None
 try:
     import arena_def as _arena  # loop geometry expectations come from the source of truth
     LOOP_R, LOOP_THICK, LOOP_SEGS = _arena.LOOP_R, _arena.LOOP_THICK, _arena.LOOP_SEGS
@@ -114,6 +117,58 @@ def walk(node):
 
 
 walk(root)
+
+# Keep the committed place tied to the source tree, not just to itself. Rojo
+# embeds the exact file text; comparing both directions catches stale scripts
+# and accidentally omitted source files even when every script still compiles.
+embedded_texts = [text for _key, text in sources]
+source_files = {
+    path: path.read_text()
+    for path in sorted((ROOT / "src").rglob("*.luau"))
+}
+for source_path, text in source_files.items():
+    if text not in embedded_texts:
+        problems.append(f"{source_path.relative_to(ROOT)}: embedded source is stale or missing")
+for key, text in sources:
+    if text not in source_files.values():
+        problems.append(f"{key}: embedded source does not exist in src/")
+
+# The Python arena definition is the source for the committed place. Compare
+# every part's transform and size, including the spawn and loop, rather than
+# checking only the two most visible ramps.
+if _arena is not None:
+    items_by_name = {}
+    for item in root.iter("Item"):
+        name = get_name(item)
+        if name != "?":
+            items_by_name.setdefault(name, []).append(item)
+    for expected in _arena.build():
+        name = expected["name"]
+        matches = items_by_name.get(name, [])
+        if len(matches) != 1:
+            problems.append(f"{name}: expected one place part, found {len(matches)}")
+            continue
+        item = matches[0]
+        cf, actual_size = cframe(item), size(item)
+        part = expected["part"]
+        if cf is None or actual_size is None:
+            problems.append(f"{name}: missing transform/size for source comparison")
+            continue
+        actual_pos = (cf["X"], cf["Y"], cf["Z"])
+        if any(abs(float(a) - float(b)) > 0.002 for a, b in zip(actual_pos, part.pos)):
+            problems.append(f"{name}: position differs from arena_def.py")
+        if any(abs(float(a) - float(b)) > 0.002 for a, b in zip(actual_size, part.size)):
+            problems.append(f"{name}: size differs from arena_def.py")
+        actual_rotation = (
+            (cf["R00"], cf["R01"], cf["R02"]),
+            (cf["R10"], cf["R11"], cf["R12"]),
+            (cf["R20"], cf["R21"], cf["R22"]),
+        )
+        for row in range(3):
+            for col in range(3):
+                if abs(actual_rotation[row][col] - float(part.rot[row][col])) > 0.002:
+                    problems.append(f"{name}: rotation differs from arena_def.py")
+                    break
 
 # ── ramp grounding: the low edge of every ramp should sit at y ~ 0 ──────────
 names = {}

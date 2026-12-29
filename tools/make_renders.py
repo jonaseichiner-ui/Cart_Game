@@ -4,7 +4,7 @@ make_renders.py — honest renders of the rig that CartRig.luau builds.
 
   renders/cart_turnaround.png   four orthographic-ish views
   renders/cart_hero.png         3/4 hero shot, matching the concept
-  renders/cart_boosted.png      afterburner + drift thrusters fitted
+  renders/cart_hand_grips.png   left/right force-limited hand contacts
   renders/cart_themes.png       the four palettes side by side
   renders/cart_rig_map.png      collider, attachments, mount points, labelled
   renders/cart_exploded.png     basket / frame / casters pulled apart
@@ -18,7 +18,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
 from geom import Camera, Part, fit_camera, grid_image, render  # noqa: E402
 from rig_def import R as R_CFG  # noqa: E402
-from rig_def import THEMES, build_afterburner, build_cart, build_thrusters, verify_against_config  # noqa: E402
+from rig_def import THEMES, build_cart, verify_against_config  # noqa: E402
 
 OUT = pathlib.Path(__file__).parent.parent / "docs" / "renders"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -146,20 +146,22 @@ img.save(OUT / "arena_3q.png")
 
 print("wrote:", ", ".join(sorted(p.name for p in OUT.glob("*.png"))))
 
-# ── 5b. both upgrades ───────────────────────────────────────────────────────
-mount = {a["name"]: a["pos"] for a in attachments if a["kind"] == "mount"}
-upgraded = list(parts)
-upgraded += build_afterburner(origin=mount["Mount_Top"], flame=True)
-upgraded += build_thrusters(origin=mount["Mount_Left"], flame=True)
-upgraded += build_thrusters(origin=mount["Mount_Right"], mirror=True, flame=True)
-cam = view(upgraded, yaw=34, pitch=18, size=(1500, 1180), margin=0.80)
-img = render(upgraded, cam,
-             title="Both upgrades fitted - afterburner + drift thrusters",
-             subtitle="Mount_Top: hold E, stores heat, locks out  |  Mount_Left/Right: fire sideways to swing the tail out",
-             labels=[{"pos": mount["Mount_Top"], "text": "Mount_Top", "color": (120, 220, 255), "offset": (30, -66)},
-                     {"pos": mount["Mount_Left"], "text": "Mount_Left", "color": (120, 220, 255), "offset": (-30, 74)},
-                     {"pos": mount["Mount_Right"], "text": "Mount_Right", "color": (120, 220, 255), "offset": (30, 70)}])
-img.save(OUT / "cart_boosted.png")
+# ── 5b. physical hand contacts ──────────────────────────────────────────────
+grip_map = {a["name"]: a["pos"] for a in attachments if a["kind"] == "coupling"}
+contact_parts = list(parts)
+contact_labels = []
+for name in ("GripLeft", "GripRight", "GripHangLeft", "GripHangRight"):
+    pos = grip_map[name]
+    contact_parts.append(Part("Contact_" + name, (0.42, 0.42, 0.42), pos,
+                              color=(255, 214, 120), alpha=190))
+    contact_labels.append({"pos": pos, "text": name, "color": (255, 214, 120),
+                           "offset": (24, -34)})
+cam = view(contact_parts, yaw=34, pitch=18, size=(1500, 1180), margin=0.80)
+img = render(contact_parts, cam,
+             title="Two-hand grip map - pushing and differential steering",
+             subtitle="amber contacts are attachments only; the chassis remains the sole cart collider",
+             labels=contact_labels)
+img.save(OUT / "cart_hand_grips.png")
 
 # ── 5c. the four colour themes ──────────────────────────────────────────────
 theme_tiles = []
@@ -255,8 +257,12 @@ import numpy as np  # noqa: E402
 from geom import rot_x as _rot_x  # noqa: E402
 
 
-def posed_pusher(grip, pitch=0.0, hip_y=0.0, height=5.2, tag="Pose"):
-    """R15-proportioned blocky pusher, pivoted about the hips, pitched back by `pitch`."""
+def posed_pusher(grip, pitch=0.0, hip_y=0.0, height=5.2, tag="Pose", hand_positions=None):
+    """R15-proportioned blocky pusher, pivoted about the hips, pitched back by `pitch`.
+
+    When hand_positions is supplied, the arms connect the shoulders to the two
+    actual cart attachments instead of pretending there is one central grip.
+    """
     skin, shirt, pants, shoe = (232, 196, 158), (86, 132, 196), (58, 62, 74), (34, 36, 42)
     leg_h, torso_h, head_h = height * 0.38, height * 0.30, height * 0.17
     rx = _rot_x(pitch)
@@ -272,8 +278,28 @@ def posed_pusher(grip, pitch=0.0, hip_y=0.0, height=5.2, tag="Pose"):
     B("ShoeL", (0.56, 0.30, 0.86), (-0.34, -leg_h - 0.14, -0.14), shoe)
     B("ShoeR", (0.56, 0.30, 0.86), (0.34, -leg_h - 0.14, -0.14), shoe)
     B("Torso", (1.55, torso_h, 0.86), (0, torso_h / 2, 0), shirt)
-    B("ArmL", (0.44, torso_h * 0.95, 0.5), (-1.0, torso_h * 0.5, -0.1), skin)
-    B("ArmR", (0.44, torso_h * 0.95, 0.5), (1.0, torso_h * 0.5, -0.1), skin)
+    if hand_positions is None:
+        B("ArmL", (0.44, torso_h * 0.95, 0.5), (-1.0, torso_h * 0.5, -0.1), skin)
+        B("ArmR", (0.44, torso_h * 0.95, 0.5), (1.0, torso_h * 0.5, -0.1), skin)
+    else:
+        def arm_between(name, shoulder_local, hand_world):
+            shoulder_world = rx @ np.array(shoulder_local, dtype=float) + origin
+            hand_world = np.asarray(hand_world, dtype=float)
+            delta = hand_world - shoulder_world
+            length = float(np.linalg.norm(delta))
+            if length < 1e-5:
+                return
+            y_axis = delta / length
+            reference = np.array([0.0, 0.0, 1.0]) if abs(y_axis[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+            x_axis = np.cross(reference, y_axis)
+            x_axis /= np.linalg.norm(x_axis)
+            z_axis = np.cross(x_axis, y_axis)
+            z_axis /= np.linalg.norm(z_axis)
+            rotation = np.column_stack([x_axis, y_axis, z_axis])
+            out.append(Part(tag + name, (0.44, length, 0.5),
+                            rot=rotation, pos=(shoulder_world + hand_world) * 0.5, color=skin))
+        arm_between("ArmL", (-1.0, torso_h * 0.9, -0.1), hand_positions[0])
+        arm_between("ArmR", (1.0, torso_h * 0.9, -0.1), hand_positions[1])
     B("Head", (0.92, head_h, 0.92), (0, torso_h + head_h / 2, 0), skin)
     return out, leg_h, torso_h
 
@@ -281,18 +307,22 @@ def posed_pusher(grip, pitch=0.0, hip_y=0.0, height=5.2, tag="Pose"):
 def coupling_panel(pitch, mode, title, subtitle, feet_note):
     cp, _cc, ca = build_cart("Medium")
     amap = {a["name"]: a["pos"] for a in ca}
-    grip = amap["GripPush"] if mode == "Push" else amap["GripHang"]
+    contact_names = ("GripLeft", "GripRight") if mode == "Push" else ("GripHangLeft", "GripHangRight")
+    contacts = [amap[name] for name in contact_names]
+    grip = tuple((contacts[0][axis] + contacts[1][axis]) * 0.5 for axis in range(3))
     hp = amap["Mount_Handle"]
     leg_h, torso_h = 5.2 * 0.38, 5.2 * 0.30
     hip_y = (grip[1] - torso_h * 0.5) if mode == "Hang" else (leg_h + 0.30)
 
-    body, leg_h, torso_h = posed_pusher(grip, pitch=pitch, hip_y=hip_y, tag=mode)
+    body, leg_h, torso_h = posed_pusher(grip, pitch=pitch, hip_y=hip_y, tag=mode,
+                                        hand_positions=contacts)
     parts_all = cp + body
 
-    # the grip attachment itself
-    dot = Part("GripDot", (0.55, 0.55, 0.55), (grip[0], grip[1], grip[2]),
-               color=(255, 214, 92), alpha=170)
-    parts_all.append(dot)
+    # Both real hand attachments, not a single chest/root proxy.
+    for index, contact in enumerate(contacts):
+        dot = Part("GripDot" + str(index), (0.42, 0.42, 0.42), contact,
+                   color=(255, 214, 92), alpha=170)
+        parts_all.append(dot)
     # floor line
     parts_all.append(Part("Floor", (13, 0.12, 13), (grip[0], -0.06, grip[2] - 3.2),
                           color=(46, 52, 64)))
@@ -301,26 +331,29 @@ def coupling_panel(pitch, mode, title, subtitle, feet_note):
     feet_world = _rot_x(pitch) @ feet_local + np.array([grip[0], hip_y, grip[2] + 0.12])
     labels = [
         {"pos": (grip[0], grip[1], grip[2]),
-         "text": ("GripPush  y %.2f" % grip[1]) if mode == "Push" else ("GripHang  y %.2f" % grip[1]),
+         "text": ("Push hands  y %.2f" % grip[1]) if mode == "Push" else ("Hang hands  y %.2f" % grip[1]),
          "color": (255, 214, 92), "offset": (-30, -78)},
         {"pos": (hp[0], hp[1], hp[2]), "text": "handle  y %.2f" % hp[1],
          "color": (168, 200, 255), "offset": (70, -40)},
         {"pos": tuple(feet_world), "text": feet_note,
          "color": (150, 235, 170), "offset": (26, 58)},
     ]
+    for index, (name, contact) in enumerate(zip(contact_names, contacts)):
+        labels.append({"pos": contact, "text": name, "color": (255, 214, 92),
+                       "offset": (-80 if index == 0 else 30, 24)})
     cam = fit_camera(parts_all, yaw=76, pitch=12, size=(1000, 780), margin=0.92)
     return render(parts_all, cam, title=title, subtitle=subtitle, labels=labels)
 
 
 A = coupling_panel(
     0.24, "Push",
-    "PUSH  -  under 34 studs/s: run cycle, leaning into the throttle",
-    "chest held on GripPush by AlignPosition R=48 (measured trail 0.28 studs)  |  feet on the ground",
+    "PUSH  -  grounded: speed-scaled run cycle, leaning into the push",
+    "two force-limited hand contacts; avatar-only stance stabilizer  |  feet on the ground",
     "feet on the ground - run cycle")
 B = coupling_panel(
     -_m.radians(58), "Hang",
-    "HANG  -  over 34 studs/s: 58 deg back, feet off the ground",
-    "chest on GripHang, 0.83 lower and 0.97 further back  |  dangle cycle + swing through corners",
+    "HANG  -  airborne or over 34 studs/s: feet leave the ground",
+    "hang grips + body swing; animation rate follows contact and speed",
     "heels ~0.5 studs clear of the ground")
 grid_image([A, B], 2, pad=14, bg=(14, 16, 21)).save(OUT / "cart_coupling.png")
 print("wrote cart_coupling.png")
@@ -328,7 +361,7 @@ print("wrote cart_coupling.png")
 # ── 6. one-glance contact sheet ──────────────────────────────────────────────
 from PIL import Image  # noqa: E402
 
-sheet_src = ["cart_hero.png", "cart_boosted.png", "cart_vfx.png", "cart_themes.png",
+sheet_src = ["cart_hero.png", "cart_hand_grips.png", "cart_vfx.png", "cart_themes.png",
              "cart_coupling.png",
              "cart_rig_map.png", "cart_turnaround.png", "cart_exploded.png", "cart_scale.png",
              "arena_plan.png", "arena_3q.png", "touch_layout.png"]

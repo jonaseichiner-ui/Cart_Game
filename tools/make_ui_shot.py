@@ -22,7 +22,6 @@ COL = {
     "ink": (240, 244, 250),
     "accent": (226, 58, 62),
     "drift": (232, 150, 40),
-    "boost": (64, 172, 240),
     "muted": (74, 80, 92),
     "dim": (120, 132, 150),
 }
@@ -46,7 +45,7 @@ d.rounded_rectangle([46, 76, 30 + W - 16, 62 + H - 14], radius=24, outline=(44, 
 for i in range(14):
     y = 90 + i * 22
     d.line([(60, y), (W + 12, y)], fill=(34, 38, 47), width=1)
-d.text((70, 84), "arena (behind the UI)", fill=(70, 78, 92), font=font(15))
+# Keep the game backdrop abstract; no placeholder caption in the finished UI.
 
 
 def circle(cx, cy, r, fill, label, sub=None, text_col=None):
@@ -69,7 +68,7 @@ sy = B - 26 - stick_r
 d.ellipse([sx - stick_r, sy - stick_r, sx + stick_r, sy + stick_r], fill=COL["base"], outline=(70, 78, 92), width=2)
 circle(sx, sy, 32, (230, 236, 244), "", None)
 d.text((sx - 16, sy - 9), "<  >", fill=(30, 34, 42), font=font(18))
-d.text((sx - 24, sy + stick_r + 12), "STEER", fill=COL["dim"], font=font(15))
+d.text((sx - 24, sy + stick_r - 22), "STEER", fill=COL["dim"], font=font(15))
 
 # right-hand cluster, anchored bottom-right
 rx = L + W - 26
@@ -85,24 +84,23 @@ def btn(x_right, y_bottom, size, fill, label, sub=None):
 btn(rx, by, 116, COL["accent"], "PUSH", "throttle")
 btn(rx - 126, by, 82, COL["muted"], "BRAKE")
 btn(rx, by - 126, 82, COL["drift"], "DRIFT")
-btn(rx, by - 218, 68, COL["boost"], "BOOST")
 
 # reset: AnchorPoint(0,0) Position(0,18, 0,16) 66x66
 reset_cx = L + 18 + 33
 reset_cy = 62 + 16 + 33
 circle(reset_cx, reset_cy, 33, COL["muted"], "RESET")
 
-# HUD mock (score / drift meter / heat)
+# HUD mock (score / drift meter / grip contact)
 d.text((L + W / 2 - 40, 74), "1,240", fill=COL["ink"], font=font(40))
 d.text((L + W / 2 - 16, 122), "x2.6", fill=COL["accent"], font=font(18))
 d.rounded_rectangle([L + W / 2 - 120, 150, L + W / 2 + 120, 158], radius=4, fill=(0, 0, 0))
 d.rounded_rectangle([L + W / 2 - 120, 150, L + W / 2 - 40, 158], radius=4, fill=COL["accent"])
 d.rounded_rectangle([L + W / 2 - 120, 166, L + W / 2 + 120, 172], radius=3, fill=(0, 0, 0))
-d.rounded_rectangle([L + W / 2 - 120, 166, L + W / 2 - 60, 172], radius=3, fill=COL["boost"])
+d.rounded_rectangle([L + W / 2 - 120, 166, L + W / 2 - 60, 172], radius=3, fill=COL["drift"])
 
 d.text((34, 18), "Touch layout - exactly where TouchControls.client.luau puts it",
        fill=COL["ink"], font=font(24))
-d.text((36, 44), "left thumb steers, right thumb pushes; BOOST fires the roof afterburner",
+d.text((36, 44), "left thumb steers; right thumb pushes, brakes, and drifts",
        fill=COL["dim"], font=font(16))
 
 img.save(OUT / "touch_layout.png")

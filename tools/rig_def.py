@@ -297,9 +297,14 @@ def build_cart(detail="Medium", origin=(0.0, 0.0, 0.0), theme="Classic", include
         attachments.append({"name": name, "kind": kind,
                             "pos": (local[0] * S + ox, local[1] * S + oy + ride * S, local[2] * S + oz)})
 
-    A("Thrust", (0, 0, 0), "physics")
+    A("DriveAnchor", (0, 0, 0), "physics")
+    A("StabilityAnchor", (0, 0, 0), "physics")
     A("GripPush", (0, gripY(3.15), half_l + 0.5), "coupling")
     A("GripHang", (0, gripY(2.55), half_l + 1.15), "coupling")
+    A("GripLeft", (-half_w + 0.3, hy, half_l - 0.1), "coupling")
+    A("GripRight", (half_w - 0.3, hy, half_l - 0.1), "coupling")
+    A("GripHangLeft", (-half_w + 0.3, gripY(2.55), half_l + 1.15), "coupling")
+    A("GripHangRight", (half_w - 0.3, gripY(2.55), half_l + 1.15), "coupling")
     A("TrailL", (-half_w + 0.05, floor_y - 0.2, wheel_z), "vfx")
     A("TrailR", (half_w - 0.05, floor_y - 0.2, wheel_z), "vfx")
     A("Mount_Handle", (0, hy + 0.14, half_l - 0.1))
@@ -310,70 +315,3 @@ def build_cart(detail="Medium", origin=(0.0, 0.0, 0.0), theme="Classic", include
     A("Mount_Belt", (0, floor_y + 0.1, 0))
 
     return parts, colliders, attachments
-
-
-# ── the afterburner upgrade, mirrored from CartUpgrades.attachAfterburner ────
-def build_afterburner(origin=(0.0, 0.0, 0.0), flame=False):
-    """Returns a list of Parts for the roof rocket. origin = world mount point."""
-    ox, oy, oz = origin
-    axis_z = rot_y(1.5707963)
-    out = []
-
-    S = R["Scale"]
-
-    def P(name, size, pos, color, rot=None, **kw):
-        out.append(Part(name, tuple(v * S for v in size),
-                        (pos[0] * S + ox, pos[1] * S + oy, pos[2] * S + oz),
-                        rot=rot, color=color, **kw))
-
-    P("Tank", (1.2, 0.46, 0.46), (0, 0, 0), C["Frame"], rot=axis_z, shape="prism", axis="x", segments=18)
-    P("Nozzle", (0.26, 0.3, 0.3), (0, 0, 0.72), C["Grip"], rot=axis_z, shape="prism", axis="x", segments=16)
-    P("Cap", (0.5, 0.5, 0.14), (0, 0, -0.62), C["Accent"])
-    P("FinL", (0.06, 0.34, 0.56), (-0.28, 0, 0.06), C["Accent"])
-    P("FinR", (0.06, 0.34, 0.56), (0.28, 0, 0.06), C["Accent"])
-    P("StrapFront", (0.58, 0.1, 0.1), (0, -0.2, -0.3), C["Grip"])
-    P("StrapRear", (0.58, 0.1, 0.1), (0, -0.2, 0.3), C["Grip"])
-    for i in range(5):
-        P(f"HeatGauge{i + 1}", (0.36, 0.06, 0.08), (0, 0.27, -0.26 + i * 0.13),
-          C["Accent"])
-
-    if flame:
-        # a stand-in for the particle plume: translucent nested prisms
-        steps = [(0.02, 0.15, (255, 252, 235), 210), (0.22, 0.21, (255, 214, 130), 175),
-                 (0.46, 0.24, (255, 160, 70), 130), (0.72, 0.20, (215, 110, 45), 80),
-                 (0.94, 0.13, (150, 80, 50), 45)]
-        for i, (dist, rad, col, alpha) in enumerate(steps):
-            P(f"Plume{i}", (0.42, rad * 2, rad * 2), (0, 0, 0.9 + dist), col,
-              rot=axis_z, shape="prism", axis="x", segments=14, alpha=alpha)
-    return out
-
-
-def build_thrusters(origin=(0.0, 0.0, 0.0), mirror=False, flame=False):
-    """Drift-thruster pod, matching CartUpgrades.attachDriftThrusters().
-    origin = the Mount_Left / Mount_Right attachment position; mirror negates X."""
-    ox, oy, oz = origin
-    sx = -1.0 if mirror else 1.0
-    axis_x = rot_y(1.5707963)
-    out = []
-
-    S = R["Scale"]
-
-    def P(name, size, pos, color, rot=None, **kw):
-        out.append(Part(name, tuple(v * S for v in size),
-                        (pos[0] * S * sx + ox, pos[1] * S + oy, pos[2] * S + oz),
-                        rot=rot, color=color, **kw))
-
-    # attach offset is CFrame.new(0.02, 0, 0) -> fold it into the local offsets
-    P("PodBody", (0.46, 0.28, 0.28), (0.10, 0, 0), C["Frame"], rot=axis_x, shape="prism", axis="x", segments=14)
-    P("PodNozzle", (0.16, 0.2, 0.2), (-0.18, 0, 0), C["Grip"], rot=axis_x, shape="prism", axis="x", segments=12)
-    P("PodFin", (0.3, 0.24, 0.06), (0.10, 0.02, 0), C["Accent"])
-    P("PodStrap", (0.14, 0.1, 0.28), (0.08, 0, 0), C["Grip"])
-
-    if flame:
-        steps = [(0.09, 0.125, (255, 252, 235), 205), (0.26, 0.17, (255, 214, 130), 165),
-                 (0.45, 0.15, (255, 160, 70), 115), (0.62, 0.10, (215, 110, 45), 70),
-                 (0.76, 0.06, (150, 80, 50), 40)]
-        for i, (dist, rad, col, alpha) in enumerate(steps):
-            P(f"ThrustPlume{i}", (0.3, rad * 2, rad * 2), (-0.26 - dist, 0, 0), col,
-              rot=axis_x, shape="prism", axis="x", segments=12, alpha=alpha)
-    return out

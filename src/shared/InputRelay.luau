@@ -14,7 +14,6 @@ local InputRelay = {
 	throttle = 0, -- 0 .. 1
 	brake = 0, -- 0 .. 1
 	drift = false,
-	boost = false,
 	resetRequest = false, -- set by the touch RESET button, consumed by CartDrive
 }
 
@@ -24,7 +23,6 @@ function InputRelay.reset()
 	InputRelay.throttle = 0
 	InputRelay.brake = 0
 	InputRelay.drift = false
-	InputRelay.boost = false
 	InputRelay.resetRequest = false
 end
 

@@ -96,7 +96,7 @@
 
 local CartConfig = {}
 
-CartConfig.Version = "0.7.0"
+CartConfig.Version = "0.8.0"
 
 -- Show the tuning HUD on join (F3 toggles it in game). Keep false for players.
 CartConfig.Debug = false
@@ -109,7 +109,6 @@ CartConfig.Features = {
 	ThemeKey = Enum.KeyCode.G, -- cycle cart theme (explicit player choice)
 	ShakeToggleKey = Enum.KeyCode.T, -- toggle camera shake for this session
 	ResetKey = Enum.KeyCode.R,
-	BoostKey = Enum.KeyCode.E,
 	TouchControls = true, -- auto-shows on touch devices
 }
 
@@ -237,8 +236,9 @@ CartConfig.Wheels = {
 CartConfig.Physics = {
 	MaxSpeed = 96, -- top speed, studs/s
 	ReverseMaxSpeed = 26,
+	PushSpeedFalloff = 3, -- short taper near MaxSpeed; preserves the old top-speed range
 
-	Accel = 145, -- forward acceleration at full throttle
+	Accel = 145, -- acceleration produced by the avatar's push effort
 	Brake = 132, -- deceleration when holding back
 	CoastDrag = 1.5, -- drag with no throttle (1/s -> higher = stops sooner)
 	RollingFriction = 4, -- extra constant-ish drag, stops it creeping
@@ -251,16 +251,18 @@ CartConfig.Physics = {
 	Downforce = 22, -- extra -up force, keeps it planted over crests
 	DownforceDrift = 46,
 
-	SteerRate = 1.75, -- max yaw rate, rad/s
+	SteerRate = 1.75, -- steering-effort scale at full authority
+	SteerForce = 1.2, -- differential hand-acceleration per unit of steering effort
+	SteerDamping = 2.0, -- opposing hand effort proportional to actual yaw rate
 	SteerFullSpeed = 34, -- speed at which steering has full authority
 	SteerAuthFloor = 0.45, -- authority left at a standstill (0.3 felt like glue)
 	DriftSteerMul = 1.35, -- you can carve harder while sliding
 	AirSteerMul = 0.5, -- yaw authority while airborne
 
 	GroundNormalRate = 26, -- how fast the body follows the surface (loops need it high)
-	YawResponsiveness = 11, -- lower = the body lags the steering input (drift!)
-	YawResponsivenessDrift = 5.5,
-	YawResponsivenessAir = 2.2,
+	StabilityResponsiveness = 11, -- ground-normal stabilization; yaw remains physical
+	StabilityResponsivenessDrift = 5.5,
+	StabilityResponsivenessAir = 5, -- AlignOrientation's documented minimum
 	MaxTorque = 3e5,
 
 	-- Drift state machine (radians of slip between heading and velocity)
@@ -278,9 +280,9 @@ CartConfig.Physics = {
 	LandingWobble = 0.055, -- chassis wobble amplitude on a hard landing
 	LandingWobbleDecay = 5.5,
 
-	-- Drift initiation + input shaping (v0.7)
-	DriftKick = 0.22, -- radians of yaw impulse when the drift key is tapped
-	DriftThrottleCut = 0.30, -- fraction of thrust shed while drifting
+	-- Drift initiation + input shaping
+	-- Drift changes grip and steering effort; it never injects yaw or velocity directly.
+	DriftThrottleCut = 0.30, -- fraction of push effort shed while drifting
 	InputRampSteer = 14, -- 1/s smoothing toward the raw steer input
 	InputRampPedal = 9, -- 1/s smoothing toward the raw throttle input
 	InputRampBrake = 20, -- brakes bite faster than throttle spools up
@@ -290,32 +292,11 @@ CartConfig.Physics = {
 }
 
 -- ─────────────────────────────────────────────────────────────────────────────
--- UPGRADES  (mountable parts that change how the cart drives)
+-- NON-ENGINE ACCESSORIES  (mountable dressing; no propulsion or steering forces)
 -- ─────────────────────────────────────────────────────────────────────────────
 CartConfig.Upgrades = {
-	-- The first real upgrade: an afterburner on the roof.
-	-- Hold the boost key to fire. It stores heat, and overheats if you hold it.
-	Afterburner = {
-		Enabled = true,
-		Accel = 95, -- extra forward accel while firing
-		MaxSpeedBonus = 26, -- raises the speed cap while firing
-		HeatRate = 34, -- heat/second while firing
-		CoolRate = 24, -- heat/second while off
-		OverheatCooldown = 1.8, -- seconds locked out after overheatin
-			},
-
-	-- Second upgrade: side thrusters on Mount_Left + Mount_Right that push the
-	-- tail out while you're already sliding. Rewards committed drifts.
-	DriftThruster = {
-		Enabled = true,
-		LateralAccel = 62, -- extra sideways accel, in studs/s^2
-		MinSlip = 0.12, -- only fires once you're actually sideways
-		MinSpeed = 26,
-	},
-
-	-- Dressing upgrades on the previously idle mounts (Mount_Belt / Mount_Front
-	-- / Mount_Handle). Cosmetic + interaction flavour; cargo jiggles on a
-	-- visual spring but stays Massless, so handling numbers do not change.
+	-- Cosmetic accessories on Mount_Belt / Mount_Front / Mount_Handle.
+	-- Cargo jiggles on a visual spring and stays Massless by design.
 	Cargo = { Enabled = true },
 	BumperGuard = { Enabled = true },
 	HandleGear = { Enabled = true },
@@ -327,7 +308,7 @@ CartConfig.Upgrades = {
 CartConfig.Authority = {
 	Enabled = true,
 	SampleRate = 4, -- checks per second
-	-- horizontal speed above MaxSpeed + boost + this = snapshot reset
+	-- horizontal speed above MaxSpeed + this tolerance = snapshot reset
 	SpeedTolerance = 45,
 	MaxTeleportStuds = 150, -- a single-tick jump bigger than this is a teleport
 	MaxViolations = 3, -- strikes before a hard reset (still keeps the score)
@@ -350,25 +331,31 @@ CartConfig.Scoring = {
 }
 
 -- ─────────────────────────────────────────────────────────────────────────────
--- COUPLING  (how the player's character is dragged along by the cart)
+-- COUPLING  (force-limited two-hand push/steer model)
 -- ─────────────────────────────────────────────────────────────────────────────
 CartConfig.Coupling = {
-	-- Measured with tools/coupling_check.py: R = 48 keeps the chest within
-	-- 0.28 studs of the handle at every speed (watchdog only fires at 14).
-	PushResponsiveness = 48,
-	PushOrientationResponsiveness = 22,
-	-- The humanoid is NOT allowed to drive the cart: it walks into the coupling
-	-- spring, and a humanoid that always walks means a cart that never stops.
-	-- The run animation is played manually instead (see CharacterCoupling).
-	PushMaxForce = 260000,
+	-- The hands are the primary physical connection to the cart.
+	HandResponsiveness = 36,
+	HandOrientationResponsiveness = 18,
+	HandMaxForce = 24000,
+	HandMaxTorque = 12000,
+	GripBreakDistance = 4.5,
+	GripReattachDistance = 2.5,
+	ReactionMaxForce = 30000,
+	-- Character-only stance stabilization. These bodies act on the avatar, not
+	-- through a cart attachment, so the hands remain the primary cart coupling.
+	StanceMaxForce = 18000,
+	StancePositionP = 1200,
+	StancePositionD = 140,
+	StanceGyroP = 3000,
+	StanceGyroD = 300,
 
-	HangResponsiveness = 11, -- looser on purpose: he trails ~1.6 studs when towed
-	HangOrientationResponsiveness = 7.5, -- <- the swing dial
-	HangMaxForce = 150000,
 	HangPitchBack = math.rad(58),
 	HangRollSwing = 0.55,
 
 	OrientationMaxTorque = 400000,
+	RunSpeedReference = 15,
+	HangAnimationSpeed = 45,
 	-- Watchdog: release the coupling if the cart outruns the character by this much.
 	StuckDistance = 14, -- studs behind the grip
 	StuckSpeed = 18, -- studs/s the cart must be doing
@@ -378,10 +365,13 @@ CartConfig.Coupling = {
 	PushRollGain = 0.30,
 	PushRollMax = 0.22,
 
-	-- Animations. Leave "" and the script falls back to Roblox's defaults.
+	-- Optional clips. Empty slots use the avatar's own clips or procedural posing.
 	Animations = {
 		PushLoop = "",
-		Idle = "", -- standing at the handle, no throttle
+		Idle = "",
+		Brace = "",
+		PushTurnLeft = "",
+		PushTurnRight = "",
 		HangIdle = "",
 		HangAccel = "",
 		HangTurnLeft = "",
@@ -401,6 +391,12 @@ CartConfig.VFX = {
 
 	PuffRate = 34,
 	LandDustRate = 70,
+	RollDustRate = 28,
+	RollDustSpeedMax = 20,
+	BrakeDustRate = 46,
+	SpeedLineRate = 120,
+	SpeedLineSpeedMin = 55,
+	SpeedLineSpeedFull = 110,
 
 	SparkEnabled = true,
 	SparkSlip = 0.45,
@@ -424,8 +420,6 @@ CartConfig.VFX = {
 	SkidSlipEnter = 0.28,
 	SkidLifetime = 6, -- seconds a mark takes to fade out
 
-	FlameColor = Color3.fromRGB(255, 186, 92),
-	FlameColorHot = Color3.fromRGB(120, 200, 255),
 }
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -446,11 +440,6 @@ CartConfig.Audio = {
 	Drift = {
 		Id = "rbxasset://sounds/impact_water.mp3",
 		Volume = 0.30, PitchMin = 0.55, PitchMax = 1.2,
-		Loop = true,
-	},
-	Boost = {
-		Id = "rbxasset://sounds/uuhhh.mp3",
-		Volume = 0.45, PitchMin = 0.8, PitchMax = 1.7,
 		Loop = true,
 	},
 	Land = {
@@ -1039,11 +1028,15 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 
 			-- Wheel: driven by its own Motor6D so it can spin.
 			local wheelCF = base * scaledCF(CFrame.new(px, wheelY, wz))
+			-- Roblox cylinders run along local Y. Rotate local Y onto the cart's
+			-- X axle and swap the size axes so the tire has the rendered width and
+			-- diameter (the Python rig uses the equivalent X-axis prism).
+			local wheelAxleCF = wheelCF * CFrame.Angles(0, 0, math.pi / 2)
 			local wheel = Instance.new("Part")
 			wheel.Name = "Wheel" .. suffix
 			wheel.Shape = Enum.PartType.Cylinder
-			wheel.Size = scaledSize(Vector3.new(R.WheelWidth, R.WheelRadius * 2, R.WheelRadius * 2))
-			wheel.CFrame = wheelCF
+			wheel.Size = scaledSize(Vector3.new(R.WheelRadius * 2, R.WheelWidth, R.WheelRadius * 2))
+			wheel.CFrame = wheelAxleCF
 			wheel.Color = C.Tire
 			wheel.Material = Enum.Material.Rubber
 			wheel.Anchored = false
@@ -1061,8 +1054,8 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 
 			-- hub disc, proud of the tire so it reads at distance
 			local hub = smoothPart("WheelHub" .. suffix,
-				scaledSize(Vector3.new(R.WheelWidth * 1.14, R.WheelRadius * 0.92, R.WheelRadius * 0.92)),
-				wheelCF, C.Hub, model, Enum.Material.Metal, 0.4)
+				scaledSize(Vector3.new(R.WheelRadius * 0.92, R.WheelWidth * 1.14, R.WheelRadius * 0.92)),
+				wheelAxleCF, C.Hub, model, Enum.Material.Metal, 0.4)
 			hub.Shape = Enum.PartType.Cylinder
 			weldTo(hub, wheel)
 
@@ -1113,10 +1106,21 @@ function CartRig.build(spawnCF: CFrame, themeName: string?): Model
 		return (worldHeight - R.RideHeight * S) / S
 	end
 
-	attachment("Thrust", CFrame.new(0, 0, 0))
+	attachment("DriveAnchor", CFrame.new(0, 0, 0))
+	-- Separate up-axis anchor for slope stabilization. Keeping this off
+	-- DriveAnchor lets AlignOrientation leave yaw free for differential hands.
+	local stabilityAnchor = attachment("StabilityAnchor", CFrame.new(0, 0, 0))
+	stabilityAnchor.Axis = Vector3.yAxis
+	stabilityAnchor.SecondaryAxis = Vector3.new(0, 0, -1)
 	-- Where the pusher's CHEST is held, per phase (see CharacterCoupling).
 	attachment("GripPush", CFrame.new(0, gripY(R15_CHEST), halfL + 0.5))
 	attachment("GripHang", CFrame.new(0, gripY(R15_CHEST_HANG), halfL + 1.15))
+	-- Two real hand contacts on the handle. These are attachments, not extra
+	-- colliders: the chassis remains the cart's only physics collider.
+	attachment("GripLeft", CFrame.new(-halfW + 0.3, hy, halfL - 0.1))
+	attachment("GripRight", CFrame.new(halfW - 0.3, hy, halfL - 0.1))
+	attachment("GripHangLeft", CFrame.new(-halfW + 0.3, gripY(R15_CHEST_HANG), halfL + 1.15))
+	attachment("GripHangRight", CFrame.new(halfW - 0.3, gripY(R15_CHEST_HANG), halfL + 1.15))
 	-- Trail ribbon anchors (rear lower corners).
 	attachment("TrailL", CFrame.new(-halfW + 0.05, floorY - 0.2, wheelZ))
 	attachment("TrailR", CFrame.new(halfW - 0.05, floorY - 0.2, wheelZ))
@@ -1149,28 +1153,13 @@ return CartRig
           <string name="Name">CartUpgrades</string>
           <string name="Source"><![CDATA[--!nonstrict
 --[[
-	CartUpgrades  (v0.4)
-	Mountable parts that change how the cart drives. Two of them so far:
+	CartUpgrades
+	Non-engine, mountable cart accessories. This module deliberately has no
+	propulsion or steering state: the avatar is the only source of player-driven
+	cart force.
 
-	  AFTERBURNER    Mount_Top     +accel while firing, stores heat, locks out
-	                              when you hold it too long
-	  DRIFT THRUSTER Mount_Left    side pods that push the tail out while you are
-	                Mount_Right   already sliding — rewards committed drifts
-
-	v0.7 adds cargo (Mount_Belt), a bumper guard (Mount_Front) and handle
-	gear (Mount_Handle -- bell + lamp), theme-aware palettes, a heat gauge on
-	the afterburner tank, side-aware thruster flames with a real yaw kick,
-	and replicated BoostActive/ThrusterSide attributes so other players see
-	the flames (CartVFX builds the emitters for every cart).
-
-	Every upgrade follows the same three pieces:
-	  1. attach*()  builds geometry and welds it through CartMounts (part of the
-	                same rigid body, so mass and mounts are real)
-	  2. step()     turns state into a force, in CHASSIS-LOCAL space
-	  3. updates()  local cosmetics (flames, lights)
-
-	Adding a third upgrade means one function + one branch in step(). Nothing in
-	CartDrive or the rig needs to know about it.
+	Cargo, a bumper guard, and handle gear use the existing voxel mount system.
+	They remain visual accessories and do not change the handling model.
 ]]
 
 local CartUpgrades = {}
@@ -1178,40 +1167,22 @@ local CartUpgrades = {}
 local Cfg = require(script.Parent.CartConfig)
 local CartMounts = require(script.Parent.CartMounts)
 
-local A = Cfg.Upgrades.Afterburner
-local D = Cfg.Upgrades.DriftThruster
 local C = Cfg.Rig.Colors
+local S = Cfg.Rig.Scale or 1
 
--- Theme-aware palette (was hard-coded Classic, so upgrades never followed
--- a themed cart).
 local function paletteFor(cart)
 	local themes = Cfg.Rig.Themes or {}
 	return themes[cart:GetAttribute("Theme") or ""] or C
 end
 
-local function setCartAttr(cart, name, value)
-	if cart:GetAttribute(name) ~= value then
-		cart:SetAttribute(name, value)
-	end
-end
-
--- Upgrades are modelled in the same "rig units" as the cart, so they scale with
--- CartConfig.Rig.Scale or a big cart ends up with a toy rocket on the roof.
-local S = Cfg.Rig.Scale or 1
 local function scaledSize(v: Vector3): Vector3
 	return v * S
 end
+
 local function scaledCF(cf: CFrame): CFrame
 	return CFrame.new(cf.Position * S) * (cf - cf.Position)
 end
 
-local state: { [Model]: any } = {}
-
-local function blankState()
-	return { heat = 0, locked = 0, firing = false, active = false, thrusters = false, thrusterSide = 0, gauges = nil }
-end
-
--- ── part helpers ────────────────────────────────────────────────────────────
 local function part(name, size, cf, color, parent, material, reflectance)
 	local p = Instance.new("Part")
 	p.Name = name
@@ -1248,89 +1219,7 @@ local function motorJoint(name, part0, part1)
 	return m
 end
 
--- ── upgrade 1: afterburner ──────────────────────────────────────────────────
--- Built around the model pivot (the tank), nozzle pointing +Z (behind the cart).
-function CartUpgrades.attachAfterburner(cart: Model): Model?
-	if not A.Enabled then
-		return nil
-	end
-	if cart:GetAttribute("Afterburner") then
-		return cart:FindFirstChild("Afterburner")
-	end
-
-	local C = paletteFor(cart)
-	local model = Instance.new("Model")
-	model.Name = "Afterburner"
-
-	local axisZ = CFrame.Angles(0, math.rad(90), 0)
-	local tank = cylinder("Tank", Vector3.new(1.2, 0.46, 0.46), axisZ, C.Frame, model,
-		Enum.Material.Metal, 0.35)
-	model.PrimaryPart = tank
-
-	cylinder("Nozzle", Vector3.new(0.26, 0.3, 0.3), CFrame.new(0, 0, 0.72) * axisZ, C.Grip, model)
-	part("Cap", Vector3.new(0.5, 0.5, 0.14), CFrame.new(0, 0, -0.62), C.Accent, model)
-	part("FinL", Vector3.new(0.06, 0.34, 0.56), CFrame.new(-0.28, 0, 0.06), C.Accent, model)
-	part("FinR", Vector3.new(0.06, 0.34, 0.56), CFrame.new(0.28, 0, 0.06), C.Accent, model)
-	part("StrapFront", Vector3.new(0.58, 0.1, 0.1), CFrame.new(0, -0.2, -0.3), C.Grip, model)
-	part("StrapRear", Vector3.new(0.58, 0.1, 0.1), CFrame.new(0, -0.2, 0.3), C.Grip, model)
-
-	-- heat gauge: five Neon segments on top of the tank, lit by heat level.
-	-- Transparency is driven by the owner in updateFlames; the segments are
-	-- replicated geometry so the gauge exists for everyone.
-	local gauges = {}
-	for i = 1, 5 do
-		gauges[i] = part("HeatGauge" .. i, Vector3.new(0.36, 0.06, 0.08),
-			CFrame.new(0, 0.27, -0.26 + (i - 1) * 0.13), C.Accent, model,
-			Enum.Material.Neon, 0)
-		gauges[i].Transparency = 0.8
-	end
-
-	local mark = Instance.new("Attachment")
-	mark.Name = "NozzleAttach"
-	mark.CFrame = CFrame.new(0, 0, 0.88)
-	mark.Parent = tank
-
-	CartMounts.attach(cart, "Mount_Top", model, CFrame.new(0, 0.28, 0))
-	cart:SetAttribute("Afterburner", true)
-	local st = state[cart] or blankState()
-	st.gauges = gauges
-	state[cart] = st
-	return model
-end
-
--- ── upgrade 2: drift thrusters ──────────────────────────────────────────────
--- One pod shape, mirrored onto both sides. Nozzle points -X in local space, so
--- the right-hand pod is attached with a 180 degree yaw offset.
-function CartUpgrades.attachDriftThrusters(cart: Model)
-	if not D.Enabled then
-		return
-	end
-	if cart:GetAttribute("DriftThrusters") then
-		return
-	end
-
-	local C = paletteFor(cart)
-	local function pod()
-		local model = Instance.new("Model")
-		model.Name = "DriftThruster"
-		local body = cylinder("PodBody", Vector3.new(0.46, 0.28, 0.28), CFrame.new(0.08, 0, 0), C.Frame, model,
-			Enum.Material.Metal, 0.3)
-		model.PrimaryPart = body
-		cylinder("PodNozzle", Vector3.new(0.16, 0.2, 0.2), CFrame.new(-0.2, 0, 0), C.Grip, model)
-		part("PodFin", Vector3.new(0.3, 0.24, 0.06), CFrame.new(0.08, 0.02, 0), C.Accent, model)
-		part("PodStrap", Vector3.new(0.14, 0.1, 0.28), CFrame.new(0.06, 0, 0), C.Grip, model)
-		return model
-	end
-
-	CartMounts.attach(cart, "Mount_Left", pod(), CFrame.new(0.02, 0, 0))
-	CartMounts.attach(cart, "Mount_Right", pod(), CFrame.Angles(0, math.pi, 0) * CFrame.new(0.02, 0, 0))
-	cart:SetAttribute("DriftThrusters", true)
-	state[cart] = state[cart] or blankState()
-end
-
--- ── dressing: cargo load in the basket (Mount_Belt) ─────────────────────────
--- A crate + groceries on their own Motor6D root ("CargoFlex" -- animated by
--- CartWheels). Massless welded parts: pure visual weight, handling unchanged.
+-- Cargo load in the basket (Mount_Belt). The flexible root is visual only.
 function CartUpgrades.attachCargo(cart: Model)
 	if not (Cfg.Upgrades.Cargo and Cfg.Upgrades.Cargo.Enabled) then
 		return
@@ -1343,7 +1232,7 @@ function CartUpgrades.attachCargo(cart: Model)
 	if not chassis or not mount then
 		return
 	end
-	local C = paletteFor(cart)
+	local palette = paletteFor(cart)
 	local model = Instance.new("Model")
 	model.Name = "Cargo"
 
@@ -1361,25 +1250,25 @@ function CartUpgrades.attachCargo(cart: Model)
 	motorJoint("CargoFlex", chassis, root)
 
 	local function cargoPart(name, size, localCF, color, material)
-		local partInst = Instance.new("Part")
-		partInst.Name = name
-		partInst.Size = scaledSize(size)
-		partInst.CFrame = rootCF * (CFrame.new(localCF.Position * S) * (localCF - localCF.Position))
-		partInst.Color = color
-		partInst.Material = material or Enum.Material.SmoothPlastic
-		partInst.Anchored = false
-		partInst.CanCollide = false
-		partInst.CanQuery = false
-		partInst.CanTouch = false
-		partInst.Massless = true
-		partInst.TopSurface = Enum.SurfaceType.Smooth
-		partInst.BottomSurface = Enum.SurfaceType.Smooth
-		partInst.Parent = model
+		local p = Instance.new("Part")
+		p.Name = name
+		p.Size = scaledSize(size)
+		p.CFrame = rootCF * (CFrame.new(localCF.Position * S) * (localCF - localCF.Position))
+		p.Color = color
+		p.Material = material or Enum.Material.SmoothPlastic
+		p.Anchored = false
+		p.CanCollide = false
+		p.CanQuery = false
+		p.CanTouch = false
+		p.Massless = true
+		p.TopSurface = Enum.SurfaceType.Smooth
+		p.BottomSurface = Enum.SurfaceType.Smooth
+		p.Parent = model
 		local w = Instance.new("WeldConstraint")
 		w.Part0 = root
-		w.Part1 = partInst
-		w.Parent = partInst
-		return partInst
+		w.Part1 = p
+		w.Parent = p
+		return p
 	end
 
 	cargoPart("Crate", Vector3.new(1.15, 0.72, 0.95), CFrame.new(0, 0.4, 0),
@@ -1388,7 +1277,7 @@ function CartUpgrades.attachCargo(cart: Model)
 		CFrame.new(-0.36, 1.0, -0.12) * CFrame.Angles(0, 0, 0.14),
 		Color3.fromRGB(238, 236, 228))
 	cargoPart("CerealBox", Vector3.new(0.52, 0.8, 0.24),
-		CFrame.new(0.34, 1.08, 0.16) * CFrame.Angles(-0.16, 0, 0), C.Accent)
+		CFrame.new(0.34, 1.08, 0.16) * CFrame.Angles(-0.16, 0, 0), palette.Accent)
 	cargoPart("MilkCarton", Vector3.new(0.32, 0.62, 0.32),
 		CFrame.new(0.02, 1.02, -0.3) * CFrame.Angles(0, 0.3, -0.1),
 		Color3.fromRGB(240, 244, 250))
@@ -1400,7 +1289,7 @@ function CartUpgrades.attachCargo(cart: Model)
 	cart:SetAttribute("Cargo", true)
 end
 
--- ── dressing: front bumper guard (Mount_Front) ───────────────────────────────
+-- Front bumper guard (Mount_Front).
 function CartUpgrades.attachBumperGuard(cart: Model)
 	if not (Cfg.Upgrades.BumperGuard and Cfg.Upgrades.BumperGuard.Enabled) then
 		return
@@ -1408,24 +1297,25 @@ function CartUpgrades.attachBumperGuard(cart: Model)
 	if cart:GetAttribute("BumperGuard") then
 		return
 	end
-	local C = paletteFor(cart)
+	local palette = paletteFor(cart)
 	local model = Instance.new("Model")
 	model.Name = "BumperGuard"
-	part("GuardBar", Vector3.new(2.3, 0.15, 0.15), CFrame.new(0, 0, 0), C.Frame, model,
+	local guardBar = part("GuardBar", Vector3.new(2.3, 0.15, 0.15), CFrame.new(0, 0, 0), palette.Frame, model,
 		Enum.Material.Metal, 0.35)
+	model.PrimaryPart = guardBar
 	for _, sx in ipairs({ -1, 1 }) do
 		part("GuardUpright", Vector3.new(0.12, 0.5, 0.12),
-			CFrame.new(sx * 0.85, -0.22, 0.08), C.Frame, model, Enum.Material.Metal, 0.3)
+			CFrame.new(sx * 0.85, -0.22, 0.08), palette.Frame, model, Enum.Material.Metal, 0.3)
 		part("GuardCap", Vector3.new(0.2, 0.2, 0.2),
-			CFrame.new(sx * 1.15, 0, 0), C.Grip, model)
+			CFrame.new(sx * 1.15, 0, 0), palette.Grip, model)
 	end
-	part("GuardStrip", Vector3.new(1.7, 0.09, 0.06), CFrame.new(0, 0, -0.11), C.Accent, model,
+	part("GuardStrip", Vector3.new(1.7, 0.09, 0.06), CFrame.new(0, 0, -0.11), palette.Accent, model,
 		Enum.Material.Neon, 0)
 	CartMounts.attach(cart, "Mount_Front", model, CFrame.new(0, -0.05, -0.3))
 	cart:SetAttribute("BumperGuard", true)
 end
 
--- ── dressing: handle bell + lamp (Mount_Handle) ──────────────────────────────
+-- Handle bell and small lamp (Mount_Handle). Neither produces cart force.
 function CartUpgrades.attachHandleGear(cart: Model)
 	if not (Cfg.Upgrades.HandleGear and Cfg.Upgrades.HandleGear.Enabled) then
 		return
@@ -1433,15 +1323,16 @@ function CartUpgrades.attachHandleGear(cart: Model)
 	if cart:GetAttribute("HandleGear") then
 		return
 	end
-	local C = paletteFor(cart)
+	local palette = paletteFor(cart)
 	local model = Instance.new("Model")
 	model.Name = "HandleGear"
-	part("BellBase", Vector3.new(0.16, 0.08, 0.16), CFrame.new(0.8, -0.05, 0), C.Grip, model)
+	local bellBase = part("BellBase", Vector3.new(0.16, 0.08, 0.16), CFrame.new(0.8, -0.05, 0), palette.Grip, model)
+	model.PrimaryPart = bellBase
 	cylinder("Bell", Vector3.new(0.15, 0.26, 0.26),
-		CFrame.new(0.8, 0.08, 0) * CFrame.Angles(0, 0, math.pi / 2), C.Hub, model,
+		CFrame.new(0.8, 0.08, 0) * CFrame.Angles(0, 0, math.pi / 2), palette.Hub, model,
 		Enum.Material.Metal, 0.5)
 	local lamp = part("Lamp", Vector3.new(0.34, 0.2, 0.18), CFrame.new(-0.85, 0.02, -0.05),
-		C.Grip, model)
+		palette.Grip, model)
 	part("LampFace", Vector3.new(0.26, 0.13, 0.05), CFrame.new(-0.85, 0.02, -0.16),
 		Color3.fromRGB(255, 240, 190), model, Enum.Material.Neon, 0)
 	local spot = Instance.new("SpotLight")
@@ -1456,257 +1347,12 @@ function CartUpgrades.attachHandleGear(cart: Model)
 	cart:SetAttribute("HandleGear", true)
 end
 
-function CartUpgrades.hasAfterburner(cart: Model): boolean
-	return cart:GetAttribute("Afterburner") == true
-end
-
-function CartUpgrades.hasThrusters(cart: Model): boolean
-	return cart:GetAttribute("DriftThrusters") == true
-end
-
--- Installs everything this build ships with.
+-- Installs only non-engine dressing. Safe to call more than once.
 function CartUpgrades.installAll(cart: Model)
-	CartUpgrades.attachAfterburner(cart)
-	CartUpgrades.attachDriftThrusters(cart)
 	CartUpgrades.attachCargo(cart)
 	CartUpgrades.attachBumperGuard(cart)
 	CartUpgrades.attachHandleGear(cart)
 end
-
--- ── heat / force ────────────────────────────────────────────────────────────
-function CartUpgrades.status(cart: Model)
-	return state[cart] or blankState()
-end
-
---[[
-	Turns upgrade state into force. Call once per frame from the owner.
-
-	input = { boost = bool, drifting = bool, slip = number, fwdSpeed = number,
-	          speed = number, throttle = number?, grounded = boolean? }
-
-	Returns: localAccel (Vector3, studs/s^2 in CHASSIS space), speedBonus
-]]
-function CartUpgrades.step(cart: Model, dt: number, input: any): (Vector3, number)
-	if not A.Enabled and not D.Enabled then
-		return Vector3.zero, 0
-	end
-
-	local accel = Vector3.zero
-	local speedBonus = 0
-
-	local st = state[cart]
-	if not st then
-		st = blankState()
-		state[cart] = st
-	end
-
-	-- ── afterburner ────────────────────────────────────────────────────────
-	if A.Enabled and CartUpgrades.hasAfterburner(cart) then
-		local wantFire = input.boost == true and input.grounded ~= false and (input.throttle or 0) > 0.05
-		if st.locked > 0 then
-			st.locked = math.max(0, st.locked - dt)
-			wantFire = false
-		end
-
-		local firing = false
-		if wantFire then
-			firing = true
-			st.heat = st.heat + A.HeatRate * dt
-			if st.heat >= 100 then
-				st.heat = 100
-				st.locked = A.OverheatCooldown
-				firing = false
-			end
-		else
-			st.heat = math.max(0, st.heat - A.CoolRate * dt)
-		end
-
-		if firing and (input.fwdSpeed or 0) < Cfg.Physics.MaxSpeed + A.MaxSpeedBonus then
-			accel = accel + Vector3.new(0, 0, -A.Accel)
-			speedBonus = A.MaxSpeedBonus
-		end
-		st.firing = firing and accel.Z < 0
-		st.active = st.firing
-		-- replicated for other players' flame emitters (CartVFX reads these)
-		setCartAttr(cart, "BoostActive", st.firing)
-		setCartAttr(cart, "HeatBucket", math.floor(st.heat / 5))
-	else
-		st.firing = false
-		st.active = false
-		st.heat = math.max(0, st.heat - A.CoolRate * dt)
-	end
-
-	-- ── drift thrusters ────────────────────────────────────────────────────
-	st.thrusters = false
-	st.thrusterSide = 0
-	if D.Enabled and CartUpgrades.hasThrusters(cart) then
-		local slip = input.slip or 0
-		local speed = input.speed or 0
-		if input.drifting and math.abs(slip) > D.MinSlip and speed > D.MinSpeed then
-			-- push in the direction the cart is ALREADY sliding, so the slide deepens
-			local dir = (slip >= 0) and 1 or -1
-			accel = accel + Vector3.new(dir * D.LateralAccel, 0, 0)
-			st.thrusters = true
-			st.thrusterSide = dir
-			-- a sideways force through the centre only slides the whole cart;
-			-- a small yaw kick is what actually rotates the tail out. The
-			-- AlignOrientation still wins overall, this just feeds the slide.
-			local chassis = cart.PrimaryPart
-			if chassis then
-				chassis.AssemblyAngularVelocity = chassis.AssemblyAngularVelocity
-					+ chassis.CFrame.UpVector * (-dir * 0.16 * dt)
-			end
-		end
-	end
-	setCartAttr(cart, "ThrusterSide", st.thrusterSide)
-
-	return accel, speedBonus
-end
-
--- ── flames (owner client only) ──────────────────────────────────────────────
-local function emitter(parent: Attachment, name: string, color: Color3, direction: Enum.NormalId)
-	local e = Instance.new("ParticleEmitter")
-	e.Name = name
-	e.Texture = "rbxasset://textures/particles/sparkles_main.dds"
-	e.Enabled = false
-	e.Rate = 0
-	e.Lifetime = NumberRange.new(0.18, 0.34)
-	e.Speed = NumberRange.new(26, 42)
-	e.SpreadAngle = Vector2.new(9, 9)
-	e.EmissionDirection = direction
-	e.Drag = 1.4
-	e.LightEmission = 1
-	e.LightInfluence = 0
-	e.Acceleration = Vector3.new(0, 3, 0)
-	e.Size = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.9),
-		NumberSequenceKeypoint.new(1, 0.15),
-	})
-	e.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.05),
-		NumberSequenceKeypoint.new(0.6, 0.35),
-		NumberSequenceKeypoint.new(1, 1),
-	})
-	e.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 246, 210)),
-		ColorSequenceKeypoint.new(0.45, color),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(120, 60, 30)),
-	})
-	e.Parent = parent
-	return e
-end
-
-local function flameAttach(chassis: BasePart, name: string, localCF: CFrame): Attachment
-	local att = chassis:FindFirstChild(name)
-	if att then
-		return att :: Attachment
-	end
-	att = Instance.new("Attachment")
-	att.Name = name
-	att.CFrame = scaledCF(localCF) -- rig units -> world
-	att.Parent = chassis
-	return att
-end
-
-function CartUpgrades.ensureFlames(cart: Model)
-	local chassis = cart.PrimaryPart
-	if not chassis then
-		return
-	end
-
-	local roofY = Cfg.Rig.BasketFloorY + Cfg.Rig.BasketHeight + 0.5
-	-- (all of the offsets below go through flameAttach, which scales them)
-	if CartUpgrades.hasAfterburner(cart) and not chassis:FindFirstChild("BoostFlameAttach") then
-		local att = flameAttach(chassis, "BoostFlameAttach", CFrame.new(0, roofY, 1.0))
-		emitter(att, "BoostFlame", Cfg.VFX.FlameColor, Enum.NormalId.Back)
-		local light = Instance.new("PointLight")
-		light.Name = "BoostLight"
-		light.Color = Cfg.VFX.FlameColor
-		light.Range = 14
-		light.Brightness = 0
-		light.Parent = att
-	end
-
-	if CartUpgrades.hasThrusters(cart) then
-		local sideY = Cfg.Rig.BasketFloorY + 0.55
-		local halfW = Cfg.Rig.BasketWidth / 2
-		if not chassis:FindFirstChild("ThrusterFlameAttachL") then
-			emitter(flameAttach(chassis, "ThrusterFlameAttachL", CFrame.new(-halfW - 0.42, sideY, 0)),
-				"ThrusterFlameL", Cfg.VFX.FlameColorHot, Enum.NormalId.Left)
-		end
-		if not chassis:FindFirstChild("ThrusterFlameAttachR") then
-			emitter(flameAttach(chassis, "ThrusterFlameAttachR", CFrame.new(halfW + 0.42, sideY, 0)),
-				"ThrusterFlameR", Cfg.VFX.FlameColorHot, Enum.NormalId.Right)
-		end
-	end
-end
-
-function CartUpgrades.updateFlames(cart: Model, dt: number)
-	local chassis = cart.PrimaryPart
-	if not chassis then
-		return
-	end
-	local st = CartUpgrades.status(cart)
-
-	-- afterburner
-	local boostAtt = chassis:FindFirstChild("BoostFlameAttach")
-	if boostAtt then
-		local e = boostAtt:FindFirstChild("BoostFlame")
-		local light = boostAtt:FindFirstChild("BoostLight")
-		local firing = st.firing and st.locked <= 0 or false
-		if st.gauges then
-			for gi, gauge in ipairs(st.gauges) do
-				if gauge and gauge.Parent then
-					gauge.Transparency = (gi / 5 <= math.clamp(st.heat / 100, 0, 1)) and 0 or 0.8
-				end
-			end
-		end
-		if e then
-			e.Enabled = firing
-			e.Rate = firing and 220 or 0
-			-- heat moves slowly: rebuild the sequences only when its bucket changes
-			local bucket = math.floor(st.heat / 5)
-			if e:GetAttribute("HeatBucket") ~= bucket then
-				e:SetAttribute("HeatBucket", bucket)
-				local t = math.clamp(st.heat / 100, 0, 1)
-				e.Color = ColorSequence.new({
-					ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 250, 235)),
-					ColorSequenceKeypoint.new(0.45, Cfg.VFX.FlameColor:Lerp(Cfg.VFX.FlameColorHot, t)),
-					ColorSequenceKeypoint.new(1, Color3.fromRGB(120, 60, 30)),
-				})
-				e.Speed = NumberRange.new(26 + 16 * t, 42 + 20 * t)
-			end
-		end
-		if light then
-			local target = firing and (6 + 8 * math.clamp(st.heat / 100, 0, 1)) or 0
-			light.Brightness = light.Brightness + (target - light.Brightness) * math.clamp(dt * 10, 0, 1)
-		end
-	end
-
-	-- thrusters: only the pod that is actually pushing fires. dir > 0 means
-	-- accel toward +X, so the LEFT pod (at -X) does the pushing.
-	for _, suffix in ipairs({ "L", "R" }) do
-		local att = chassis:FindFirstChild("ThrusterFlameAttach" .. suffix)
-		if att then
-			local e = att:FindFirstChild("ThrusterFlame" .. suffix)
-			if e then
-				local side = st.thrusterSide or 0
-				local firingSide = (suffix == "L" and side > 0) or (suffix == "R" and side < 0)
-				local on = st.thrusters == true and firingSide
-				e.Enabled = on
-				e.Rate = on and 130 or 0
-			end
-		end
-	end
-end
-
-function CartUpgrades.forget(cart: Model)
-	state[cart] = nil
-end
-
--- ── backwards-compatible aliases (v0.3 names) ───────────────────────────────
-CartUpgrades.ensureFlame = CartUpgrades.ensureFlames
-CartUpgrades.updateFlame = CartUpgrades.updateFlames
 
 return CartUpgrades
 ]]></string>
@@ -1717,46 +1363,31 @@ return CartUpgrades
           <string name="Name">CartVFX</string>
           <string name="Source"><![CDATA[--!nonstrict
 --[[
-	CartVFX  (v2)
-	All the smoke / trail / dust / sparks on the cart. Runs LOCALLY on every
-	client for every cart, driven by the replicated physics, so:
-	  * the pusher sees zero-latency effects
-	  * other players see the same thing
-	  * nothing is sent over the network to make particles appear
+	CartVFX
+	Local, replicated-physics-driven cart presentation. Smoke, sparks, dust,
+	speed lines, and the trail are driven by speed, slip, acceleration, braking,
+	ground contact, and the owner's hand-contact state. There are no engine
+	emitters, lights, or propulsion attributes in this module.
 
-	Emitter ownership: ParticleEmitters are parented to Attachments so they emit
-	from that exact point (rear casters, rear bumper, underside).
+	Every client builds the same lightweight emitters for each cart. The owner
+	also has a DriveState mailbox, which supplies the more precise push/brake and
+	hand-contact signals; other clients still get speed/slip-driven effects.
 ]]
 
 local Players = game:GetService("Players")
 
 local CartVFX = {}
-
 local Cfg = require(script.Parent.CartConfig)
 local V = Cfg.VFX
 
 local SMOKE_TEX = "rbxasset://textures/particles/smoke_main.dds"
 local SPARK_TEX = "rbxasset://textures/particles/sparkles_main.dds"
-
 local cache: { [Model]: any } = {}
 
--- Everything in here is authored at scale 1; a bigger cart needs bigger puffs.
-local SCALE = 1
-local function px(v: number): number
-	return v * SCALE
-end
-local function pxRange(a: number, b: number): NumberRange
-	return NumberRange.new(px(a), px(b))
-end
-local function pxSeq(pairs: { { number } }): NumberSequence
-	local keys = {}
-	for _, pair in ipairs(pairs) do
-		keys[#keys + 1] = NumberSequenceKeypoint.new(pair[1], px(pair[2]))
-	end
-	return NumberSequence.new(keys)
+local function clamp(value, low, high)
+	return math.max(low, math.min(high, value))
 end
 
--- Alternating bands along the ribbon: a striped trail.
 local function stripedSequence(base: Color3, stripe: Color3, bands: number): ColorSequence
 	if (bands or 0) < 1 then
 		return ColorSequence.new(base)
@@ -1770,6 +1401,10 @@ local function stripedSequence(base: Color3, stripe: Color3, bands: number): Col
 end
 
 local function attachment(parent: BasePart, name: string, cf: CFrame): Attachment
+	local existing = parent:FindFirstChild(name)
+	if existing and existing:IsA("Attachment") then
+		return existing :: Attachment
+	end
 	local a = Instance.new("Attachment")
 	a.Name = name
 	a.CFrame = cf
@@ -1777,23 +1412,27 @@ local function attachment(parent: BasePart, name: string, cf: CFrame): Attachmen
 	return a
 end
 
-local function makeSmoke(name: string, parent: Attachment, rate: number): ParticleEmitter
+local function makeSmoke(name: string, parent: Attachment, rate: number, scale: number): ParticleEmitter
 	local e = Instance.new("ParticleEmitter")
 	e.Name = name
 	e.Texture = SMOKE_TEX
 	e.Rate = rate
 	e.Enabled = false
 	e.Lifetime = NumberRange.new(0.55, 1.05)
-	e.Speed = pxRange(2, 6)
+	e.Speed = NumberRange.new(2 * scale, 6 * scale)
 	e.SpreadAngle = Vector2.new(35, 35)
 	e.EmissionDirection = Enum.NormalId.Top
 	e.Rotation = NumberRange.new(0, 360)
 	e.RotSpeed = NumberRange.new(-90, 90)
 	e.Drag = 2.6
-	e.Acceleration = Vector3.new(0, 7, 0)
+	e.Acceleration = Vector3.new(0, 7 * scale, 0)
 	e.LightEmission = 0.08
 	e.LightInfluence = 0.25
-	e.Size = pxSeq({ { 0, 0.5 }, { 0.35, 1.9 }, { 1, 3.4 } })
+	e.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.5 * scale),
+		NumberSequenceKeypoint.new(0.35, 1.9 * scale),
+		NumberSequenceKeypoint.new(1, 3.4 * scale),
+	})
 	e.Transparency = NumberSequence.new({
 		NumberSequenceKeypoint.new(0, 0.45),
 		NumberSequenceKeypoint.new(0.5, 0.7),
@@ -1804,279 +1443,258 @@ local function makeSmoke(name: string, parent: Attachment, rate: number): Partic
 	return e
 end
 
--- Flame emitters for EVERY cart on THIS client (v0.7). CartVFXClient runs on
--- every player for every cart, so building the emitters here -- and driving
--- them from the replicated BoostActive/ThrusterSide attributes -- is what
--- makes flames visible to other players. The owner's CartUpgrades.updateFlames
--- still finds these same attachments/emitters and owns heat tint + light.
-local function flameAtt(chassis, name, x, y, z)
-	local att = chassis:FindFirstChild(name)
-	if att then
-		return att
-	end
-	att = Instance.new("Attachment")
-	att.Name = name
-	att.CFrame = CFrame.new(px(x), px(y), px(z))
-	att.Parent = chassis
-	return att
-end
-
-local function flameEmitter(parent, name, color, direction)
-	local existing = parent:FindFirstChild(name)
-	if existing then
-		return existing
-	end
+local function makeSpark(name: string, parent: Attachment, scale: number): ParticleEmitter
 	local e = Instance.new("ParticleEmitter")
 	e.Name = name
 	e.Texture = SPARK_TEX
-	e.Enabled = false
 	e.Rate = 0
-	e.Lifetime = NumberRange.new(0.18, 0.34)
-	e.Speed = pxRange(26, 42)
-	e.SpreadAngle = Vector2.new(9, 9)
-	e.EmissionDirection = direction
-	e.Drag = 1.4
+	e.Enabled = false
+	e.Lifetime = NumberRange.new(0.18, 0.42)
+	e.Speed = NumberRange.new(8 * scale, 22 * scale)
+	e.SpreadAngle = Vector2.new(60, 60)
+	e.EmissionDirection = Enum.NormalId.Top
+	e.Drag = 1.2
+	e.Acceleration = Vector3.new(0, -40 * scale, 0)
 	e.LightEmission = 1
 	e.LightInfluence = 0
-	e.Acceleration = Vector3.new(0, 3, 0)
 	e.Size = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, px(0.9)),
-		NumberSequenceKeypoint.new(1, px(0.15)),
+		NumberSequenceKeypoint.new(0, 0.28 * scale),
+		NumberSequenceKeypoint.new(1, 0.02 * scale),
 	})
 	e.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.05),
-		NumberSequenceKeypoint.new(0.6, 0.35),
+		NumberSequenceKeypoint.new(0, 0.1),
 		NumberSequenceKeypoint.new(1, 1),
 	})
-	e.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 246, 210)),
-		ColorSequenceKeypoint.new(0.45, color),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(120, 60, 30)),
-	})
+	e.Color = ColorSequence.new(V.SparkColor)
 	e.Parent = parent
 	return e
+end
+
+local function destroyQuietly(inst: Instance?)
+	if inst and inst.Parent then
+		pcall(function()
+			inst:Destroy()
+		end)
+	end
 end
 
 function CartVFX.build(cart: Model)
 	local chassis = cart.PrimaryPart
 	if not chassis then
-		return
+		return nil
 	end
-
 	if cache[cart] then
-		return cache[cart] -- already built; don't duplicate emitters
-	end
-	-- Clear any attachments left by an earlier (pre-cache) build.
-	for _, d in ipairs(cart:GetDescendants()) do
-		if string.sub(d.Name, 1, 11) == "SmokeAttach" or string.sub(d.Name, 1, 11) == "SparkAttach" or d.Name == "PuffAttach" or d.Name == "LandAttach" or d.Name == "SpeedTrail" then
-			d:Destroy()
-		end
+		return cache[cart]
 	end
 
-	SCALE = cart:GetAttribute("Scale") or Cfg.Rig.Scale or 1
-
+	local scale = cart:GetAttribute("Scale") or Cfg.Rig.Scale or 1
 	local data = {
+		scale = scale,
 		smoke = {},
 		sparks = {},
+		skids = {},
+		owned = {},
 		prevSpeed = 0,
 		prevVy = 0,
-		ready = false,
-		flameBoost = nil,
-		flameL = nil,
-		flameR = nil,
-		boostLight = nil,
-		flameHeatBucket = -1,
-		wind = nil,
-		skids = {},
-		skidIndex = 1,
 		lastSkidL = nil,
 		lastSkidR = nil,
 		lastImpactId = 0,
+		skidIndex = 1,
 	}
 
-	-- Drift smoke + sparks on both rear casters.
-	-- Anchored to the CHASSIS at the rear-wheel positions, not to the wheels:
-	-- a wheel attachment spins with the wheel and smears the emission.
-	local rearX = Cfg.Rig.BasketWidth * 0.5 - Cfg.Rig.WheelInset
-	local rearZ = Cfg.Rig.BasketLength * 0.5 - 0.42
-	local wheelY = Cfg.Rig.WheelRadius - Cfg.Rig.RideHeight
+	local function track(inst: Instance): Instance
+		data.owned[#data.owned + 1] = inst
+		return inst
+	end
+	local function makeAttachment(name: string, cf: CFrame): Attachment
+		return track(attachment(chassis, name, cf)) :: Attachment
+	end
+
+	local rearX = (Cfg.Rig.BasketWidth * 0.5 - Cfg.Rig.WheelInset) * scale
+	local rearZ = (Cfg.Rig.BasketLength * 0.5 - 0.42) * scale
+	local wheelY = (Cfg.Rig.WheelRadius - Cfg.Rig.RideHeight) * scale
 	for _, sx in ipairs({ -1, 1 }) do
 		local suffix = (sx < 0) and "L" or "R"
-		local att = attachment(chassis, "SmokeAttach" .. suffix,
-			CFrame.new(sx * px(rearX), px(wheelY - 0.1), px(rearZ)))
-		data.smoke[#data.smoke + 1] = makeSmoke("DriftSmoke", att, V.SmokeRate)
-
-		local sparkAtt = attachment(chassis, "SparkAttach" .. suffix,
-			CFrame.new(sx * px(rearX), px(wheelY - 0.3), px(rearZ)))
-		local spark = Instance.new("ParticleEmitter")
-		spark.Name = "DriftSparks"
-		spark.Texture = SPARK_TEX
-		spark.Rate = 0
-		spark.Enabled = false
-		spark.Lifetime = NumberRange.new(0.18, 0.42)
-		spark.Speed = pxRange(8, 22)
-		spark.SpreadAngle = Vector2.new(60, 60)
-		spark.EmissionDirection = Enum.NormalId.Top
-		spark.Drag = 1.2
-		spark.Acceleration = Vector3.new(0, -40, 0)
-		spark.LightEmission = 1
-		spark.LightInfluence = 0
-		spark.Size = pxSeq({ { 0, 0.28 }, { 1, 0.02 } })
-		spark.Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 0.1),
-			NumberSequenceKeypoint.new(1, 1),
-		})
-		spark.Color = ColorSequence.new(V.SparkColor)
-		spark.Parent = sparkAtt
-		data.sparks[#data.sparks + 1] = spark
+		local smokeAtt = makeAttachment("SmokeAttach" .. suffix,
+			CFrame.new(sx * rearX, wheelY - 0.1 * scale, rearZ))
+		data.smoke[#data.smoke + 1] = track(makeSmoke("DriftSmoke", smokeAtt, V.SmokeRate, scale))
+		local sparkAtt = makeAttachment("SparkAttach" .. suffix,
+			CFrame.new(sx * rearX, wheelY - 0.3 * scale, rearZ))
+		data.sparks[#data.sparks + 1] = track(makeSpark("DriftSparks", sparkAtt, scale))
 	end
 
-	-- Throttle puff out the back.
-	local puffAtt = attachment(chassis, "PuffAttach", CFrame.new(0, px(0.1), px(1.35)))
-	data.puff = makeSmoke("AccelPuff", puffAtt, V.PuffRate)
+	local puffAtt = makeAttachment("PuffAttach", CFrame.new(0, 0.1 * scale, 1.35 * scale))
+	data.puff = track(makeSmoke("AccelPuff", puffAtt, V.PuffRate, scale))
 	data.puff.Lifetime = NumberRange.new(0.35, 0.6)
-	data.puff.Speed = pxRange(6, 12)
-	data.puff.Size = pxSeq({ { 0, 0.4 }, { 1, 2.0 } })
-
-	-- Landing dust under the cart.
-	local landAtt = attachment(chassis, "LandAttach", CFrame.new(0, px(-0.4), 0))
-	data.land = makeSmoke("LandDust", landAtt, V.LandDustRate)
-	data.land.Lifetime = NumberRange.new(0.4, 0.8)
-	data.land.Speed = pxRange(8, 16)
-	data.land.SpreadAngle = Vector2.new(180, 180)
-	data.land.Size = pxSeq({ { 0, 0.6 }, { 1, 3.0 } })
-
-	-- Trail ribbon between the rear corners.
-	local trail = Instance.new("Trail")
-	trail.Name = "SpeedTrail"
-	trail.Attachment0 = chassis:FindFirstChild("TrailL")
-	trail.Attachment1 = chassis:FindFirstChild("TrailR")
-	trail.Lifetime = V.TrailLifetime
-	trail.MinLength = 0.1
-	trail.FaceCamera = true
-	trail.WidthScale = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 1),
-		NumberSequenceKeypoint.new(1, 0),
+	data.puff.Speed = NumberRange.new(6 * scale, 12 * scale)
+	data.puff.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.4 * scale),
+		NumberSequenceKeypoint.new(1, 2.0 * scale),
 	})
-	trail.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.5),
-		NumberSequenceKeypoint.new(0.7, 0.85),
+
+	-- Low rolling dust and braking dust are contact feedback, not exhaust.
+	local rollAtt = makeAttachment("RollDustAttach",
+		CFrame.new(0, wheelY - 0.25 * scale, rearZ + 0.35 * scale))
+	data.rollDust = track(makeSmoke("RollDust", rollAtt, 0, scale))
+	data.rollDust.Lifetime = NumberRange.new(0.3, 0.65)
+	data.rollDust.Speed = NumberRange.new(2 * scale, 7 * scale)
+	data.rollDust.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.25 * scale),
+		NumberSequenceKeypoint.new(1, 1.5 * scale),
+	})
+	local brakeAtt = makeAttachment("BrakeDustAttach",
+		CFrame.new(0, wheelY - 0.2 * scale, -rearZ * 0.65))
+	data.brakeDust = track(makeSmoke("BrakeDust", brakeAtt, 0, scale))
+	data.brakeDust.Lifetime = NumberRange.new(0.25, 0.55)
+	data.brakeDust.Speed = NumberRange.new(3 * scale, 9 * scale)
+	data.brakeDust.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.3 * scale),
+		NumberSequenceKeypoint.new(1, 1.8 * scale),
+	})
+
+	local landAtt = makeAttachment("LandAttach", CFrame.new(0, -0.4 * scale, 0))
+	data.land = track(makeSmoke("LandDust", landAtt, V.LandDustRate, scale))
+	data.land.Lifetime = NumberRange.new(0.4, 0.8)
+	data.land.Speed = NumberRange.new(8 * scale, 16 * scale)
+	data.land.SpreadAngle = Vector2.new(180, 180)
+	data.land.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.6 * scale),
+		NumberSequenceKeypoint.new(1, 3.0 * scale),
+	})
+
+	-- Speed lines are a clean, sparse wind streak layer at high speed.
+	local windAtt = makeAttachment("WindAttach",
+		CFrame.new(0, (Cfg.Rig.BasketFloorY + Cfg.Rig.BasketHeight - 0.7) * scale,
+			-(Cfg.Rig.BasketLength * 0.5) * scale))
+	local wind = Instance.new("ParticleEmitter")
+	wind.Name = "SpeedWind"
+	wind.Texture = SMOKE_TEX
+	wind.Rate = 0
+	wind.Enabled = false
+	wind.Lifetime = NumberRange.new(0.2, 0.4)
+	wind.Speed = NumberRange.new(16 * scale, 30 * scale)
+	wind.SpreadAngle = Vector2.new(25, 25)
+	wind.EmissionDirection = Enum.NormalId.Back
+	wind.Drag = 0.5
+	wind.LightEmission = 0
+	wind.LightInfluence = 0
+	wind.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.3 * scale),
+		NumberSequenceKeypoint.new(1, 0.9 * scale),
+	})
+	wind.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.55),
 		NumberSequenceKeypoint.new(1, 1),
 	})
-	data.trailCalm = stripedSequence(V.TrailColor, V.TrailStripeColor, V.TrailStripes or 0)
-	data.trailDrift = stripedSequence(V.TrailColor:Lerp(V.SmokeColorDrift, 0.5),
-		V.TrailStripeColor, V.TrailStripes or 0)
-	trail.Color = data.trailCalm
-	trail.Enabled = false
-	trail.Parent = chassis
-	data.trail = trail
+	wind.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255))
+	wind.Parent = windAtt
+	data.wind = track(wind)
 
-	-- flames + wind streaks (all carts, this client) (v0.7)
-	local roofY = Cfg.Rig.BasketFloorY + Cfg.Rig.BasketHeight + 0.5
-	if cart:GetAttribute("Afterburner") then
-		local batt = flameAtt(chassis, "BoostFlameAttach", 0, roofY, 1.0)
-		data.flameBoost = flameEmitter(batt, "BoostFlame", V.FlameColor, Enum.NormalId.Back)
-		local light = batt:FindFirstChild("BoostLight")
-		if not light then
-			light = Instance.new("PointLight")
-			light.Name = "BoostLight"
-			light.Color = V.FlameColor
-			light.Range = 14
-			light.Brightness = 0
-			light.Parent = batt
-		end
-		data.boostLight = light
-	end
-	if cart:GetAttribute("DriftThrusters") then
-		local sideY = Cfg.Rig.BasketFloorY + 0.55
-		local halfW2 = Cfg.Rig.BasketWidth / 2
-		data.flameL = flameEmitter(
-			flameAtt(chassis, "ThrusterFlameAttachL", -halfW2 - 0.42, sideY, 0),
-			"ThrusterFlameL", V.FlameColorHot, Enum.NormalId.Left)
-		data.flameR = flameEmitter(
-			flameAtt(chassis, "ThrusterFlameAttachR", halfW2 + 0.42, sideY, 0),
-			"ThrusterFlameR", V.FlameColorHot, Enum.NormalId.Right)
-	end
-	do
-		local windAtt = flameAtt(chassis, "WindAttach", 0, roofY - 0.7,
-			-(Cfg.Rig.BasketLength * 0.5))
-		local wind = Instance.new("ParticleEmitter")
-		wind.Name = "SpeedWind"
-		wind.Texture = SMOKE_TEX
-		wind.Rate = 0
-		wind.Enabled = false
-		wind.Lifetime = NumberRange.new(0.2, 0.4)
-		wind.Speed = pxRange(16, 30)
-		wind.SpreadAngle = Vector2.new(25, 25)
-		wind.EmissionDirection = Enum.NormalId.Back
-		wind.Drag = 0.5
-		wind.LightEmission = 0
-		wind.LightInfluence = 0
-		wind.Size = pxSeq({ { 0, 0.3 }, { 1, 0.9 } })
-		wind.Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 0.55),
+	local trailL = chassis:FindFirstChild("TrailL")
+	local trailR = chassis:FindFirstChild("TrailR")
+	if trailL and trailR then
+		local trail = Instance.new("Trail")
+		trail.Name = "SpeedTrail"
+		trail.Attachment0 = trailL
+		trail.Attachment1 = trailR
+		trail.Lifetime = V.TrailLifetime
+		trail.MinLength = 0.1
+		trail.FaceCamera = true
+		trail.WidthScale = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(1, 0),
+		})
+		trail.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.5),
+			NumberSequenceKeypoint.new(0.7, 0.85),
 			NumberSequenceKeypoint.new(1, 1),
 		})
-		wind.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255))
-		wind.Parent = windAtt
-		data.wind = wind
+		data.trailCalm = stripedSequence(V.TrailColor, V.TrailStripeColor, V.TrailStripes or 0)
+		data.trailDrift = stripedSequence(V.TrailColor:Lerp(V.SmokeColorDrift, 0.5),
+			V.TrailStripeColor, V.TrailStripes or 0)
+		trail.Color = data.trailCalm
+		trail.Enabled = false
+		trail.Parent = chassis
+		data.trail = track(trail)
 	end
 
-	data.ready = true
 	cache[cart] = data
 	return data
 end
 
 function CartVFX.forget(cart: Model)
+	local data = cache[cart]
 	cache[cart] = nil
+	if not data then
+		return
+	end
+	for _, seg in pairs(data.skids) do
+		if seg and seg.part then
+			destroyQuietly(seg.part)
+		end
+	end
+	for _, inst in ipairs(data.owned) do
+		destroyQuietly(inst)
+	end
+end
+
+-- Server-replicated impact event entry point for non-owner clients.
+function CartVFX.impact(cart: Model, strength: number, impactId: number?)
+	local data = cache[cart] or CartVFX.build(cart)
+	if not data then
+		return
+	end
+	if impactId then
+		data.lastImpactId = impactId
+	end
+	strength = clamp(strength, 0.1, 1)
+	for _, emitter in ipairs(data.sparks) do
+		emitter:Emit(math.floor(10 + 18 * strength))
+	end
+	data.land:Emit(math.floor(6 + 14 * strength))
 end
 
 -- Called every frame for every cart by CartVFXClient. dt in seconds.
 function CartVFX.update(cart: Model, dt: number?)
-	local data = cache[cart]
+	local data = cache[cart] or CartVFX.build(cart)
 	if not data then
-		data = CartVFX.build(cart)
-		if not data then
-			return
-		end
+		return
 	end
-
 	local chassis = cart.PrimaryPart
 	if not chassis then
 		return
 	end
-	dt = math.clamp(dt or 1 / 60, 1 / 240, 0.1)
-
+	dt = clamp(dt or 1 / 60, 1 / 240, 0.1)
+	local scale = data.scale
 	local vel = chassis.AssemblyLinearVelocity
 	local cf = chassis.CFrame
-
 	local flatVel = Vector3.new(vel.X, 0, vel.Z)
-	local look = cf.LookVector
-	local flatLook = Vector3.new(look.X, 0, look.Z)
 	local speed = flatVel.Magnitude
-
-	local slip = 0
-	if speed > 3 and flatLook.Magnitude > 0.01 then
-		slip = math.acos(math.clamp(flatVel.Unit:Dot(flatLook.Unit), -1, 1))
-	end
-
-	-- ── Drift smoke ─────────────────────────────────────────────────────────
-	local slipFactor = math.clamp(
-		(slip - V.SmokeSlipEnter) / math.max(V.SmokeSlipFull - V.SmokeSlipEnter, 0.01), 0, 1)
-	local speedFactor = math.clamp(speed / V.SmokeSpeedMin, 0, 1)
+	local localVel = cf.Rotation:Inverse() * vel
+	local fwdSpeed = -localVel.Z
+	local latSpeed = localVel.X
+	local slip = speed > 3 and math.atan2(latSpeed, math.max(math.abs(fwdSpeed), 0.001)) or 0
+	local absSlip = math.abs(slip)
+	local slipFactor = clamp((absSlip - V.SmokeSlipEnter)
+		/ math.max(V.SmokeSlipFull - V.SmokeSlipEnter, 0.01), 0, 1)
+	local speedFactor = clamp(speed / V.SmokeSpeedMin, 0, 1)
 	local driftStrength = slipFactor * speedFactor
 
-	-- distant carts emit less (they are updating on every client already)
+	local state = _G.CartDriveState
+	local isOwner = state ~= nil and state.cart == cart
+	local grounded = math.abs(vel.Y) < 45
+	local contact = true
+	if isOwner then
+		grounded = state.grounded ~= false
+		contact = state.gripEngaged ~= false
+	end
 	local cam = workspace.CurrentCamera
 	local distMul = 1
-	if cam then
-		local dNow = (chassis.Position - cam.CFrame.Position).Magnitude
-		if dNow > 280 then
-			distMul = 0.45
-		end
+	if cam and (chassis.Position - cam.CFrame.Position).Magnitude > 280 then
+		distMul = 0.45
 	end
 
-	local smokeOn = V.SmokeEnabled and driftStrength > 0.03
+	local smokeOn = V.SmokeEnabled and grounded and driftStrength > 0.03
 	local smokeBucket = math.floor(slipFactor * 20 + 0.5)
 	if data.smokeBucket ~= smokeBucket then
 		data.smokeBucket = smokeBucket
@@ -2090,108 +1708,91 @@ function CartVFX.update(cart: Model, dt: number?)
 		emitter.Rate = V.SmokeRate * driftStrength * distMul
 	end
 
-	-- ── Sparks ──────────────────────────────────────────────────────────────
 	local sparkStrength = 0
-	if V.SparkEnabled and slip > V.SparkSlip and speed > V.SparkSpeedMin then
-		sparkStrength = math.clamp((slip - V.SparkSlip) / 0.5, 0, 1)
+	if V.SparkEnabled and grounded and absSlip > V.SparkSlip and speed > V.SparkSpeedMin then
+		sparkStrength = clamp((absSlip - V.SparkSlip) / 0.5, 0, 1)
 	end
 	for _, emitter in ipairs(data.sparks) do
 		emitter.Enabled = sparkStrength > 0.05
 		emitter.Rate = V.SparkRate * sparkStrength * distMul
 	end
 
-	-- ── Acceleration puff ───────────────────────────────────────────────────
 	local accel = (speed - data.prevSpeed) / dt
 	data.prevSpeed = speed
-	local puffStrength = math.clamp((accel - 12) / 55, 0, 1)
-	data.puff.Enabled = puffStrength > 0.05
-	data.puff.Rate = V.PuffRate * puffStrength
+	local pushEffort = clamp(accel / 60, 0, 1)
+	if isOwner then
+		pushEffort = state.pushEffort or 0
+	end
+	local puffStrength = clamp((accel - 8) / 45, 0, 1) * clamp(pushEffort * 1.5, 0, 1)
+	data.puff.Enabled = grounded and contact and puffStrength > 0.05
+	data.puff.Rate = V.PuffRate * puffStrength * distMul
 
-	-- ── Landing dust ────────────────────────────────────────────────────────
+	-- Rolling dust is strongest at low speed; braking dust is explicitly tied
+	-- to the avatar's brake effort (or measured deceleration for other carts).
+	local rollStrength = grounded and clamp((speed - 1) / 8, 0, 1)
+		* (1 - clamp(speed / math.max(V.RollDustSpeedMax, 1), 0, 1))
+	data.rollDust.Enabled = contact and rollStrength > 0.04
+	data.rollDust.Rate = V.RollDustRate * rollStrength * distMul
+	local brakeEffort = clamp(-accel / 100, 0, 1)
+	if isOwner then
+		brakeEffort = state.brake or 0
+	end
+	local brakeStrength = grounded and clamp(brakeEffort, 0, 1) * clamp(speed / 18, 0, 1)
+	data.brakeDust.Enabled = contact and brakeStrength > 0.04
+	data.brakeDust.Rate = V.BrakeDustRate * brakeStrength * distMul
+
 	local vy = vel.Y
 	if data.prevVy < -26 and vy > -6 and speedFactor > 0.2 then
-		local impact = math.clamp(math.abs(data.prevVy) / 90, 0.15, 1)
+		local impact = clamp(math.abs(data.prevVy) / 90, 0.15, 1)
 		data.land:Emit(math.floor(6 + 22 * impact))
 	end
 	data.prevVy = vy
 
-	-- ── Flames from replicated attributes (all carts, this client) ─────────
-	local boostOn = cart:GetAttribute("BoostActive") == true
-	if data.flameBoost then
-		data.flameBoost.Enabled = boostOn
-		data.flameBoost.Rate = boostOn and 220 * distMul or 0
-		local bucket = cart:GetAttribute("HeatBucket") or 0
-		if bucket ~= data.flameHeatBucket and data.flameBoost.Parent then
-			data.flameHeatBucket = bucket
-			local t = math.clamp(bucket / 20, 0, 1)
-			data.flameBoost.Color = ColorSequence.new({
-				ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 250, 235)),
-				ColorSequenceKeypoint.new(0.45, V.FlameColor:Lerp(V.FlameColorHot, t)),
-				ColorSequenceKeypoint.new(1, Color3.fromRGB(120, 60, 30)),
-			})
-		end
-	end
-	if data.boostLight then
-		local flicker = 0.85 + 0.15 * math.sin(os.clock() * 43)
-		local targetB = boostOn and (7 * flicker) or 0
-		data.boostLight.Brightness = data.boostLight.Brightness
-			+ (targetB - data.boostLight.Brightness) * math.clamp(dt * 10, 0, 1)
-	end
-	local tSide = cart:GetAttribute("ThrusterSide") or 0
-	if data.flameL then
-		local on = tSide > 0
-		data.flameL.Enabled = on
-		data.flameL.Rate = on and 130 * distMul or 0
-	end
-	if data.flameR then
-		local on = tSide < 0
-		data.flameR.Enabled = on
-		data.flameR.Rate = on and 130 * distMul or 0
-	end
-
-	-- ── wind streaks at very high speed ────────────────────────────────────
+	local windT = clamp((speed - V.SpeedLineSpeedMin)
+		/ math.max(V.SpeedLineSpeedFull - V.SpeedLineSpeedMin, 0.01), 0, 1)
 	if data.wind then
-		local windT = math.clamp((speed - 65) / 45, 0, 1)
-		data.wind.Enabled = windT > 0.05
-		data.wind.Rate = 90 * windT * distMul
+		data.wind.Enabled = windT > 0.02
+		data.wind.Rate = V.SpeedLineRate * windT * distMul
 	end
 
-	-- ── impact spark burst (owner sets ImpactId/ImpactStrength attributes) ─
-	local impactId = cart:GetAttribute("ImpactId") or 0
-	if impactId ~= data.lastImpactId then
-		data.lastImpactId = impactId
-		local strength = math.clamp(cart:GetAttribute("ImpactStrength") or 0.5, 0.1, 1)
-		for _, emitter in ipairs(data.sparks) do
-			emitter:Emit(math.floor(10 + 18 * strength))
-		end
-		if data.land then
+	if isOwner then
+		-- The owner has immediate local impact state. Other clients receive the
+		-- same event through CartMeta, avoiding a client-attribute replication
+		-- dependency and preventing duplicate bursts.
+		local impactId = cart:GetAttribute("ImpactId") or 0
+		if impactId ~= data.lastImpactId then
+			data.lastImpactId = impactId
+			local strength = clamp(cart:GetAttribute("ImpactStrength") or 0.5, 0.1, 1)
+			for _, emitter in ipairs(data.sparks) do
+				emitter:Emit(math.floor(10 + 18 * strength))
+			end
 			data.land:Emit(math.floor(6 + 14 * strength))
 		end
 	end
 
-	-- ── skid marks (owner's own cart only -- client-local pooled parts) ────
+	-- Owner-local skid marks, with real expiry and cleanup on cart removal.
 	do
-		local isOwner = cart:GetAttribute("OwnerUserId") == Players.LocalPlayer.UserId
-		local skidStrength = math.clamp((slip - V.SkidSlipEnter) / 0.3, 0, 1)
-			* math.clamp(speed / 40, 0, 1)
-		if isOwner and V.SkidEnabled and skidStrength > 0.15 and speed > 14 then
-			local rearX2 = Cfg.Rig.BasketWidth * 0.5 - Cfg.Rig.WheelInset
-			local rearZ2 = Cfg.Rig.BasketLength * 0.5 - 0.42 + (Cfg.Wheels.CasterTrail or 0.22)
-			local wheelY2 = Cfg.Rig.WheelRadius - Cfg.Rig.RideHeight
+		local skidStrength = clamp((absSlip - V.SkidSlipEnter) / 0.3, 0, 1)
+			* clamp(speed / 40, 0, 1)
+		if isOwner and V.SkidEnabled and grounded and contact and skidStrength > 0.15 and speed > 14 then
+			local rearX2 = (Cfg.Rig.BasketWidth * 0.5 - Cfg.Rig.WheelInset) * scale
+			local rearZ2 = (Cfg.Rig.BasketLength * 0.5 - 0.42 + (Cfg.Wheels.CasterTrail or 0.22)) * scale
+			local wheelY2 = (Cfg.Rig.WheelRadius - Cfg.Rig.RideHeight) * scale
 			local params = RaycastParams.new()
 			params.FilterType = Enum.RaycastFilterType.Exclude
 			params.FilterDescendantsInstances = { cart }
 			params.IgnoreWater = true
 			for si, sx in ipairs({ -1, 1 }) do
-				local origin = cf * Vector3.new(sx * px(rearX2), px(wheelY2), px(rearZ2))
+				local origin = cf * Vector3.new(sx * rearX2, wheelY2, rearZ2)
 				local hit = workspace:Raycast(origin, -cf.UpVector * 4, params)
 				if hit and hit.Normal:Dot(cf.UpVector) > 0.3 then
 					local lastKey = si == 1 and "lastSkidL" or "lastSkidR"
 					local lastPos = data[lastKey]
 					local flatDist = lastPos and (Vector3.new(hit.Position.X, 0, hit.Position.Z)
 						- Vector3.new(lastPos.X, 0, lastPos.Z)).Magnitude or 999
-					if flatDist > px(1.4) or not lastPos then
-						local seg = data.skids[data.skidIndex]
+					if flatDist > 1.4 * scale or not lastPos then
+						local index = data.skidIndex
+						local seg = data.skids[index]
 						if not seg then
 							local partInst = Instance.new("Part")
 							partInst.Name = "SkidMark"
@@ -2201,18 +1802,15 @@ function CartVFX.update(cart: Model, dt: number?)
 							partInst.CanTouch = false
 							partInst.Material = Enum.Material.SmoothPlastic
 							partInst.Color = Color3.fromRGB(38, 40, 44)
+							partInst.Transparency = 0
 							partInst.Parent = workspace
 							seg = { part = partInst, age = 99 }
-							data.skids[data.skidIndex] = seg
+							data.skids[index] = seg
 						end
-						data.skidIndex = data.skidIndex + 1
-						if data.skidIndex > 90 then
-							data.skidIndex = 1
-						end
-						local flatVel = Vector3.new(vel.X, 0, vel.Z)
+						data.skidIndex = index % 90 + 1
 						local dirv = flatVel.Magnitude > 0.1 and flatVel.Unit or cf.LookVector
-						local segLen = math.clamp(flatDist * 1.3, px(0.7), px(3.2))
-						seg.part.Size = Vector3.new(px(0.52), 0.05, segLen)
+						local segLen = clamp(flatDist * 1.3, 0.7 * scale, 3.2 * scale)
+						seg.part.Size = Vector3.new(0.52 * scale, 0.05, segLen)
 						local placePos = hit.Position + hit.Normal * 0.04
 						seg.part.CFrame = CFrame.lookAt(placePos, placePos + dirv, hit.Normal)
 						seg.age = 0
@@ -2221,22 +1819,28 @@ function CartVFX.update(cart: Model, dt: number?)
 				end
 			end
 		end
-		for _, seg in ipairs(data.skids) do
-			if seg.age < V.SkidLifetime then
-				seg.age = seg.age + dt
-				local t = math.clamp(seg.age / V.SkidLifetime, 0, 1)
-				seg.part.Transparency = 0.35 + 0.65 * t
+		for i, seg in pairs(data.skids) do
+			if seg then
+				seg.age += dt
+				if seg.age >= V.SkidLifetime then
+					destroyQuietly(seg.part)
+					data.skids[i] = nil
+				else
+					local t = clamp(seg.age / V.SkidLifetime, 0, 1)
+					seg.part.Transparency = 0.35 + 0.65 * t
+				end
 			end
 		end
 	end
 
-	-- ── Trail ribbon ────────────────────────────────────────────────────────
-	local trailOn = V.TrailEnabled and speed > V.TrailSpeedMin
-	data.trail.Enabled = trailOn
-	if trailOn then
-		local t = math.clamp((speed - V.TrailSpeedMin) / 40, 0, 1)
-		data.trail.Lifetime = V.TrailLifetime * (0.6 + t * 0.8)
-		data.trail.Color = (slipFactor > 0.35) and data.trailDrift or data.trailCalm
+	if data.trail then
+		local trailOn = V.TrailEnabled and speed > V.TrailSpeedMin
+		data.trail.Enabled = trailOn
+		if trailOn then
+			local t = clamp((speed - V.TrailSpeedMin) / 40, 0, 1)
+			data.trail.Lifetime = V.TrailLifetime * (0.6 + t * 0.8)
+			data.trail.Color = (slipFactor > 0.35) and data.trailDrift or data.trailCalm
+		end
 	end
 end
 
@@ -2380,7 +1984,9 @@ function CartWheels.update(cart: Model, dt: number?)
 
 		caster.steer.Transform = CFrame.Angles(0, caster.angle + shimmy, 0)
 		if caster.spin then
-			caster.spin.Transform = CFrame.Angles(caster.spinAngle, 0, 0)
+			-- CartRig rotates each cylinder's local Y onto the X axle. Spin
+			-- around that local Y axis, not around a tipping local X axis.
+			caster.spin.Transform = CFrame.Angles(0, caster.spinAngle, 0)
 		end
 	end
 
@@ -2417,8 +2023,17 @@ function CartWheels.update(cart: Model, dt: number?)
 		local rattleP = math.sin(now * 53) * 0.006 * rattleAmt
 		local rattleR = math.cos(now * 47) * 0.006 * rattleAmt
 
+		-- CartDrive's lean/wobble is presentation only. Feed it into the visual
+		-- basket motor rather than fighting the chassis' physical yaw with an
+		-- all-axes orientation constraint.
+		local ownerState = _G.CartDriveState
+		local visualPitch = ownerState and ownerState.cart == cart and (ownerState.pitch or 0) or 0
+		local visualRoll = ownerState and ownerState.cart == cart and (ownerState.roll or 0) or 0
+		local visualWobble = ownerState and ownerState.cart == cart and (ownerState.wobble or 0) or 0
+		local wobblePitch = visualWobble * math.sin(now * 21) * 0.6
 		data.basketMotor.Transform = CFrame.new(0, -data.flexY * 0.5, 0)
-			* CFrame.Angles(data.flexPitch + rattleP, 0, data.flexRoll + rattleR)
+			* CFrame.Angles(data.flexPitch + rattleP + visualPitch * 0.35 + wobblePitch,
+				0, data.flexRoll + rattleR + visualRoll * 0.35 + wobblePitch)
 		* CFrame.Angles(data.flexY * 0.35, 0, 0)
 
 		-- cargo jiggle: looser, phase-offset bounce on the same excitation
@@ -2457,7 +2072,6 @@ local InputRelay = {
 	throttle = 0, -- 0 .. 1
 	brake = 0, -- 0 .. 1
 	drift = false,
-	boost = false,
 	resetRequest = false, -- set by the touch RESET button, consumed by CartDrive
 }
 
@@ -2467,7 +2081,6 @@ function InputRelay.reset()
 	InputRelay.throttle = 0
 	InputRelay.brake = 0
 	InputRelay.drift = false
-	InputRelay.boost = false
 	InputRelay.resetRequest = false
 end
 
@@ -2595,17 +2208,17 @@ function ArenaBuilder.build(parent: Instance): any
 			Color3.fromRGB(48, 51, 57), Enum.Material.Concrete, false)
 	end
 
-	-- ── Line 1: kicker + landing (tune your drift here) ─────────────────────
-	ArenaBuilder.ramp(parent, "Kicker1", Vector3.new(0, 0, 8), 0, 12, 18, 26)
-	ArenaBuilder.ramp(parent, "Kicker1_Landing", Vector3.new(0, 0, -58), 180, 14, 22, 24)
-
-	-- ── Line 2: the big send ────────────────────────────────────────────────
-	ArenaBuilder.ramp(parent, "BigRamp", Vector3.new(-70, 0, -10), 0, 18, 24, 46)
-	ArenaBuilder.ramp(parent, "BigRamp_Landing", Vector3.new(-70, 0, -150), 180, 16, 26, 34)
+	-- ── Two widely separated launch lanes ───────────────────────────────────
+	-- Match tools/arena_def.py: centers at -55/+55 give an 89.5-stud clear
+	-- edge gap. Landings use the same X coordinates so each lane stays aligned.
+	ArenaBuilder.ramp(parent, "BigRamp", Vector3.new(-55, 0, 24), 0, 22, 26, 52)
+	ArenaBuilder.ramp(parent, "BigRamp_Landing", Vector3.new(-55, 0, -88), 180, 20, 26, 45)
+	ArenaBuilder.ramp(parent, "SmallRamp", Vector3.new(55, 0, 24), 0, 15, 15, 28)
+	ArenaBuilder.ramp(parent, "SmallRamp_Landing", Vector3.new(55, 0, -48), 180, 15, 15, 24)
 
 	-- ── Line 3: bump run (tests downforce + landing dust) ───────────────────
 	for i = 1, 4 do
-		ArenaBuilder.ramp(parent, "Bump" .. i, Vector3.new(70, 0, 4 + i * -16), 0, 7, 20, 12)
+		ArenaBuilder.ramp(parent, "Bump" .. i, Vector3.new(100, 0, 4 + i * -16), 0, 7, 20, 12)
 	end
 
 	-- ── Line 4: banked sweeper at the far end ───────────────────────────────
@@ -2658,7 +2271,7 @@ return ArenaBuilder
 	NOTE ON AUTHORITY
 	This is a prototype: the owner's client is authoritative over its own cart.
 	Before shipping, validate the cart's speed/position on the server (easy first
-	step: sample AssemblyLinearVelocity at 2 Hz and snapshot-reset obvious cheats).
+	step: sample AssemblyLinearVelocity at 4 Hz and snapshot-reset obvious cheats).
 ]]
 
 local Players = game:GetService("Players")
@@ -2688,6 +2301,7 @@ end)
 local bestByPlayer: { [Player]: number } = {}
 local pointsByPlayer: { [Player]: number } = {}
 local themeByPlayer: { [Player]: string } = {}
+local themeRevisionByPlayer: { [Player]: number } = {}
 local lastSaveAt: { [Player]: number } = {}
 local ALLOWED_THEMES = { Classic = true, Rusty = true, Neon = true, MallCop = true }
 
@@ -2697,18 +2311,39 @@ end
 
 local function applyThemeToCart(cart, themeName)
 	local palettes = CartConfig.Rig.Themes or {}
-	local classic = palettes.Classic
+	local currentName = cart:GetAttribute("Theme") or "Classic"
+	local current = palettes[currentName] or palettes.Classic
 	local target = palettes[themeName]
-	if not classic or not target then
+	if not current or not target then
 		return false
 	end
 	for _, d in ipairs(cart:GetDescendants()) do
 		if d:IsA("BasePart") then
-			for key, classicColor in pairs(classic) do
-				if d.Color == classicColor and target[key] then
-					d.Color = target[key]
+			local paletteKey = nil
+			-- Prefer the advertised current palette, but fall back to every
+			-- palette: a fast second theme press can arrive before the old
+			-- attribute replication catches up with the parts already recolored.
+			for key, color in pairs(current) do
+				if d.Color == color then
+					paletteKey = key
 					break
 				end
+			end
+			if not paletteKey then
+				for _name, palette in pairs(palettes) do
+					for key, color in pairs(palette) do
+						if d.Color == color then
+							paletteKey = key
+							break
+						end
+					end
+					if paletteKey then
+						break
+					end
+				end
+			end
+			if paletteKey and target[paletteKey] then
+				d.Color = target[paletteKey]
 			end
 		end
 	end
@@ -2817,13 +2452,53 @@ metaRemote.OnServerEvent:Connect(function(player, payload)
 			end
 		end
 		saveMeta(player, false)
-	elseif payload.kind == "theme" then
-		local themeName = payload.theme
-		if type(themeName) == "string" and ALLOWED_THEMES[themeName] then
-			themeByPlayer[player] = themeName
-			local cart = cartOf(player)
-			if cart then
-				applyThemeToCart(cart, themeName)
+	elseif payload.kind == "impact" then
+		-- Impact is cosmetic, but it still needs a server-replicated event:
+		-- client-written attributes are only a local prediction channel.
+		local cart = cartOf(player)
+		local impactId = tonumber(payload.impactId)
+		local strength = tonumber(payload.strength)
+		if cart and type(impactId) == "number" and impactId > 0 and impactId < 1000000000
+			and type(strength) == "number" and strength == strength then
+			impactId = math.floor(impactId)
+			strength = math.clamp(strength, 0.1, 1)
+			cart:SetAttribute("ImpactId", impactId)
+			cart:SetAttribute("ImpactStrength", strength)
+			metaRemote:FireAllClients({
+				kind = "impact", ownerUserId = player.UserId,
+				impactId = impactId, strength = strength,
+			})
+		end
+	elseif payload.kind == "bell" then
+		if cartOf(player) then
+			metaRemote:FireAllClients({ kind = "bell", ownerUserId = player.UserId })
+		end
+	elseif payload.kind == "themeCycle" then
+		-- Cycle from the server's current choice, not a possibly stale client
+		-- attribute. Each request gets a revision so late acknowledgements cannot
+		-- overwrite a newer theme on any client.
+		local cart = cartOf(player)
+		local current = themeByPlayer[player]
+			or (cart and cart:GetAttribute("Theme"))
+			or CartConfig.Rig.DefaultTheme or "Classic"
+		local order = CartConfig.Rig.ThemeOrder or { "Classic", "Rusty", "Neon", "MallCop" }
+		if #order > 0 then
+			local index = 0
+			for i, name in ipairs(order) do
+				if name == current then
+					index = i
+					break
+				end
+			end
+			local nextTheme = order[(index % #order) + 1]
+			themeByPlayer[player] = nextTheme
+			local revision = (themeRevisionByPlayer[player] or 0) + 1
+			themeRevisionByPlayer[player] = revision
+			if cart and applyThemeToCart(cart, nextTheme) then
+				metaRemote:FireAllClients({
+					kind = "themeApplied", ownerUserId = player.UserId,
+					theme = nextTheme, revision = revision,
+				})
 			end
 			saveMeta(player, true)
 		end
@@ -2840,7 +2515,7 @@ local function createCartAudio(cart: Model)
 	local A = CartConfig.Audio
 	local beds = {
 		{ "Roll", A.Roll, true }, { "Drift", A.Drift, true },
-		{ "Boost", A.Boost, true }, { "Wind", A.Wind, true },
+		{ "Wind", A.Wind, true },
 		{ "Impact", A.Impact, false }, { "Bell", A.Bell, false },
 	}
 	for _, entry in ipairs(beds) do
@@ -3125,8 +2800,8 @@ local function spawnCartFor(player: Player): Model
 	model:SetAttribute("OwnerName", player.Name)
 	model.Parent = cartsFolder
 
-	-- First mountable upgrade. Geometry is replicated to everyone; the force it
-	-- produces is applied by that player's own client.
+	-- Non-engine cosmetic accessories only. The avatar supplies all player-driven
+	-- propulsion and steering forces on the owning client.
 	CartUpgrades.installAll(model)
 	createCartAudio(model)
 
@@ -3186,11 +2861,11 @@ Players.PlayerRemoving:Connect(function(player)
 	bestByPlayer[player] = nil
 	pointsByPlayer[player] = nil
 	themeByPlayer[player] = nil
+	themeRevisionByPlayer[player] = nil
 	lastSaveAt[player] = nil
 	allocatedSlots[player] = nil
 	local cart = cartsFolder:FindFirstChild(cartNameFor(player))
 	if cart then
-		CartUpgrades.forget(cart :: Model)
 		lastPos[cart] = nil
 		violations[cart] = nil
 		lastTripAt[cart] = nil
@@ -3221,9 +2896,7 @@ end)
 -- anti-cheat: it catches absurd speed and teleports, and snapshots the cart
 -- back if a player gets three strikes.
 if AU.Enabled then
-	local maxSpeed = CartConfig.Physics.MaxSpeed
-		+ (CartConfig.Upgrades.Afterburner.Enabled and CartConfig.Upgrades.Afterburner.MaxSpeedBonus or 0)
-		+ AU.SpeedTolerance
+	local maxSpeed = CartConfig.Physics.MaxSpeed + AU.SpeedTolerance
 
 	task.spawn(function()
 		local interval = 1 / math.max(AU.SampleRate, 1)
@@ -3319,12 +2992,11 @@ print(string.format("[CartServer] v%s ready - %d pad(s), arena %s, authority %s"
             <string name="Name">CartAudio</string>
             <string name="Source"><![CDATA[--!nonstrict
 --[[
-	CartAudio  (v0.4)
+	CartAudio
 	Sound design for the cart you are driving, built from CartConfig.Audio:
 
 	  roll   looped bed, pitch + volume track speed
 	  drift  looped screech, comes up with slip
-	  boost  looped roar, pitch climbs with afterburner heat
 	  land   one-shot thud, pitch scales with impact
 	  score  one-shot blip on every banked trick
 
@@ -3333,7 +3005,7 @@ print(string.format("[CartServer] v%s ready - %d pad(s), arena %s, authority %s"
 	costs you silence and one warning line, never a broken game. Swap in your own
 	uploads and the whole thing works unchanged.
 
-	v0.7: the loop beds (Roll/Drift/Boost/Wind/Impact/Bell) are created by the
+	The loop beds (Roll/Drift/Wind/Impact/Bell) are created by the
 	server on each cart so they spatialise for OTHER players too; this script
 	finds and drives them, falling back to local sounds on carts built without
 	them. Land/Score stay owner-local (they are feedback for your own tricks).
@@ -3354,11 +3026,16 @@ end
 
 local player = Players.LocalPlayer
 local cartsFolder = workspace:WaitForChild("Carts")
+local metaRemote = nil
 
 local sounds = {}
 local ready = false
 local boundCart = nil
 local muted = false
+local prevVy = 0
+local prevGrounded = true
+local lastPopupId = 0
+local lastImpactId = 0
 
 local function masterVol(): number
 	return A.MasterVolume * (muted and 0 or 1)
@@ -3378,10 +3055,14 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 		print("[CartAudio] " .. (muted and "muted" or "unmuted"))
 	elseif input.KeyCode == Enum.KeyCode.H then
 		-- bell on the handle gear (Mount_Handle)
-		if sounds.bell then
+		if sounds.bell and sounds.bell.Parent then
 			sounds.bell.Volume = A.Bell.Volume * masterVol()
 			sounds.bell.PlaybackSpeed = A.Bell.PitchMin
 			sounds.bell:Play()
+		end
+		local remote = metaRemote or ReplicatedStorage:FindFirstChild("CartMeta")
+		if remote then
+			remote:FireServer({ kind = "bell" })
 		end
 	end
 end)
@@ -3412,7 +3093,7 @@ local function makeSound(name: string, parent: Instance, cfg: any, looped: boole
 			task.wait(0.2)
 			waited = waited + 0.2
 		end
-		if not loaded then
+		if not loaded and s.Parent then
 			warn("[CartAudio] could not load " .. tostring(cfg.Id) .. " - sound disabled")
 			s:Destroy()
 		end
@@ -3421,21 +3102,47 @@ local function makeSound(name: string, parent: Instance, cfg: any, looped: boole
 	return s
 end
 
+local function stopSound(sound)
+	if not sound then
+		return
+	end
+	pcall(function()
+		if sound.Parent and sound.Playing then
+			sound:Stop()
+		end
+	end)
+end
+
+local function unbind()
+	for _name, sound in pairs(sounds) do
+		stopSound(sound)
+		-- Destroy only sounds THIS client created; replicated beds belong to
+		-- the cart and are cleaned up with the cart itself.
+		local replicated = false
+		pcall(function()
+			replicated = sound.Parent ~= nil and sound:GetAttribute("ReplicatedAudio") == true
+		end)
+		if sound and sound.Parent and not replicated then
+			pcall(function()
+				sound:Destroy()
+			end)
+		end
+	end
+	table.clear(sounds)
+	ready = false
+	boundCart = nil
+	prevVy = 0
+	prevGrounded = true
+	lastPopupId = 0
+	lastImpactId = 0
+end
+
 local function bindTo(cart: Model)
 	local chassis = cart.PrimaryPart
 	if not chassis then
 		return
 	end
-	-- destroy only sounds THIS client created; server-created (replicated)
-	-- sounds are adopted so other players hear the same cart.
-	for name, s in pairs(sounds) do
-		if s and s.Parent and not s:GetAttribute("ReplicatedAudio") then
-			pcall(function()
-				s:Destroy()
-			end)
-		end
-	end
-	table.clear(sounds)
+	unbind()
 
 	local function adoptOrMake(key, instName, cfg, looped)
 		local existing = chassis:FindFirstChild(instName)
@@ -3447,7 +3154,6 @@ local function bindTo(cart: Model)
 	end
 	adoptOrMake("roll", "Roll", A.Roll, true)
 	adoptOrMake("drift", "Drift", A.Drift, true)
-	adoptOrMake("boost", "Boost", A.Boost, true)
 	adoptOrMake("wind", "Wind", A.Wind, true)
 	adoptOrMake("impact", "Impact", A.Impact, false)
 	adoptOrMake("bell", "Bell", A.Bell, false)
@@ -3458,15 +3164,11 @@ local function bindTo(cart: Model)
 	boundCart = cart
 end
 
-local function lerp(a: number, b: number, t: number): number
-	return a + (b - a) * t
-end
-
 local function setLoop(sound, on: boolean, volume: number, pitch: number)
-	if not sound then
+	if not sound or not sound.Parent then
 		return
 	end
-	if volume > 0.01 then
+	if on and volume > 0.01 and masterVol() > 0 then
 		sound.Volume = volume * masterVol()
 		sound.PlaybackSpeed = pitch
 		if not sound.Playing then
@@ -3478,13 +3180,132 @@ local function setLoop(sound, on: boolean, volume: number, pitch: number)
 end
 
 local function playOnce(sound, volume: number, pitch: number)
-	if not sound then
+	if not sound or not sound.Parent or masterVol() <= 0 then
 		return
 	end
 	sound.Volume = volume * masterVol()
 	sound.PlaybackSpeed = pitch
 	sound:Play()
 end
+
+local function lerp(a: number, b: number, t: number): number
+	return a + (b - a) * t
+end
+
+-- Other players' carts do not have a DriveState on this client. Drive their
+-- replicated beds from replicated motion; impact/bell one-shots arrive through
+-- CartMeta events. The local owner keeps the precise mix below; skipping that
+-- cart here prevents two copies of the same loops.
+local remoteCarts = {}
+
+local function clearRemoteCart(cart: Model)
+	local state = remoteCarts[cart]
+	if not state then
+		return
+	end
+	remoteCarts[cart] = nil
+	for _, key in ipairs({ "roll", "drift", "wind", "impact", "bell" }) do
+		stopSound(state[key])
+	end
+end
+
+cartsFolder.ChildRemoved:Connect(clearRemoteCart)
+
+local function getRemoteState(cart: Model)
+	local state = remoteCarts[cart]
+	if state then
+		return state
+	end
+	local chassis = cart.PrimaryPart
+	if not chassis then
+		return nil
+	end
+	state = {
+		chassis = chassis,
+		roll = chassis:FindFirstChild("Roll"),
+		drift = chassis:FindFirstChild("Drift"),
+		wind = chassis:FindFirstChild("Wind"),
+		impact = chassis:FindFirstChild("Impact"),
+		bell = chassis:FindFirstChild("Bell"),
+	}
+	remoteCarts[cart] = state
+	return state
+end
+
+task.spawn(function()
+	metaRemote = ReplicatedStorage:WaitForChild("CartMeta", 15)
+	if not metaRemote then
+		return
+	end
+	metaRemote.OnClientEvent:Connect(function(payload)
+		if type(payload) ~= "table"
+			or (payload.kind ~= "impact" and payload.kind ~= "bell")
+			or type(payload.ownerUserId) ~= "number"
+			or payload.ownerUserId == player.UserId then
+			return -- the owner already played its immediate local feedback
+		end
+		for _, cart in ipairs(cartsFolder:GetChildren()) do
+			if cart:IsA("Model") and cart:GetAttribute("OwnerUserId") == payload.ownerUserId then
+				local state = getRemoteState(cart)
+				if state and payload.kind == "impact" then
+					local strength = math.clamp(tonumber(payload.strength) or 0.5, 0.1, 1)
+					playOnce(state.impact, A.Impact.Volume * strength,
+						lerp(A.Impact.PitchMax, A.Impact.PitchMin, strength))
+				elseif state and payload.kind == "bell" then
+					playOnce(state.bell, A.Bell.Volume, A.Bell.PitchMin)
+				end
+				break
+			end
+		end
+	end)
+end)
+
+RunService.RenderStepped:Connect(function()
+	-- Clean up carts that vanished without a ChildRemoved notification.
+	for cart in pairs(remoteCarts) do
+		if not cart.Parent or cart:GetAttribute("OwnerUserId") == player.UserId then
+			clearRemoteCart(cart)
+		end
+	end
+
+	for _, cart in ipairs(cartsFolder:GetChildren()) do
+		if cart:IsA("Model") and cart:GetAttribute("OwnerUserId") ~= player.UserId then
+			local state = getRemoteState(cart)
+			local chassis = state and state.chassis
+			if state and chassis and chassis.Parent then
+				local vel = chassis.AssemblyLinearVelocity
+				local speed = vel.Magnitude
+				local rollT = math.clamp((speed - A.Roll.MinSpeed)
+					/ math.max(A.Roll.MaxSpeed - A.Roll.MinSpeed, 0.01), 0, 1)
+				local airFactor = math.abs(vel.Y) < 45 and 1 or 0.25
+				setLoop(state.roll, true, A.Roll.Volume * rollT ^ 0.7 * airFactor,
+					lerp(A.Roll.PitchMin, A.Roll.PitchMax, rollT))
+
+				local localVel = chassis.CFrame.Rotation:Inverse() * vel
+				local fwdSpeed = -localVel.Z
+				local latSpeed = localVel.X
+				local slip = 0
+				if speed > 4 then
+					slip = math.atan2(latSpeed, math.max(math.abs(fwdSpeed), 0.001))
+				end
+				local slipT = math.clamp((math.abs(slip) - 0.14) / 0.5, 0, 1)
+					* math.clamp(speed / 40, 0, 1)
+				setLoop(state.drift, true, A.Drift.Volume * slipT,
+					lerp(A.Drift.PitchMin, A.Drift.PitchMax, slipT))
+
+				if A.Wind then
+					local windT = math.clamp((speed - A.Wind.MinSpeed)
+						/ math.max(A.Wind.MaxSpeed - A.Wind.MinSpeed, 0.01), 0, 1)
+					setLoop(state.wind, true, A.Wind.Volume * windT ^ 1.2,
+						lerp(A.Wind.PitchMin, A.Wind.PitchMax, windT))
+				end
+
+			elseif state then
+				clearRemoteCart(cart)
+			end
+		end
+	end
+end)
 
 -- ── bind / rebind ───────────────────────────────────────────────────────────
 task.spawn(function()
@@ -3500,17 +3321,14 @@ task.spawn(function()
 		-- looped forever when a sound failed to load and was destroyed.)
 		if own and boundCart ~= own then
 			bindTo(own)
+		elseif not own and boundCart then
+			unbind()
 		end
 		task.wait(1)
 	end
 end)
 
 -- ── per-frame mix ───────────────────────────────────────────────────────────
-local prevVy = 0
-local prevGrounded = true
-local lastPopupId = 0
-local lastImpactId = 0
-
 RunService.RenderStepped:Connect(function(dt)
 	local d = DriveState.state or _G.CartDriveState
 	if not ready or not d or not d.cart then
@@ -3536,14 +3354,6 @@ RunService.RenderStepped:Connect(function(dt)
 	local slip = math.abs(d.slip or 0)
 	local slipT = math.clamp((slip - 0.14) / 0.5, 0, 1) * math.clamp(speed / 40, 0, 1)
 	setLoop(sounds.drift, true, A.Drift.Volume * slipT, lerp(A.Drift.PitchMin, A.Drift.PitchMax, slipT))
-
-	-- afterburner roar
-	if d.boosting then
-		local heatT = math.clamp((d.heat or 0) / 100, 0, 1)
-		setLoop(sounds.boost, true, A.Boost.Volume, lerp(A.Boost.PitchMin, A.Boost.PitchMax, heatT))
-	else
-		setLoop(sounds.boost, false, 0, 1)
-	end
 
 	-- landing thud
 	if grounded and not prevGrounded then
@@ -3595,26 +3405,19 @@ end)
             <string name="Name">CartDrive</string>
             <string name="Source"><![CDATA[--!nonstrict
 --[[
-	CartDrive  (v2 — LocalScript, runs only for the owner of the cart)
+	CartDrive  (LocalScript, runs only for the owner of the cart)
 
 	THE DRIVING MODEL
-	  input        -> throttle / brake / steer / drift
-	  forces       -> VectorForce in the cart's LOCAL space:
-	                    -Z  forward thrust + drag
-	                     X  lateral grip (this is what makes it slide / drift)
-	                     Y  downforce (keeps it planted over ramps)
-	  orientation  -> AlignOrientation whose target is built from a ground
-	                  raycast normal (so it sits flush on slopes) plus body-roll
-	                  and pitch lean. Its Responsiveness IS the drift feel:
-	                  low = the body lags the steering input = slide.
+	  input        -> avatar pushing / braking / steering / drift effort
+	  coupling     -> force-limited hand contacts and equal/opposite avatar reaction
+	  environment  -> lateral grip, rolling drag, downforce, and BoostPad zones
+	  orientation  -> ground-normal stabilization around the cart's actual heading
 
-	No Humanoid, no VehicleSeat, no wheel friction. One rigid body + 3 forces is
-	the most predictable way to get a shopping cart to drift.
+	The player is the actuator. CartDrive never integrates steering input into
+	cart yaw and never applies a separate propulsion force to the chassis.
 
-	NEW IN v2
-	  * drift / airtime scoring with a combo multiplier and floating popups
-	  * air steering, landing wobble, speed + impact camera shake
-	  * R to reset the cart, with a soft reset (keeps your score)
+	Preserved systems: drift/air scoring, surface zones, landing wobble, camera
+	shake, reset, and the existing pixel/voxel presentation.
 ]]
 
 local Players = game:GetService("Players")
@@ -3630,7 +3433,6 @@ local S = CartConfig.Scoring
 local F = CartConfig.Features
 
 local InputRelay = require(shared:WaitForChild("InputRelay"))
-local CartUpgrades = require(shared:WaitForChild("CartUpgrades"))
 
 local CharacterCoupling = require(script.Parent:WaitForChild("CharacterCoupling"))
 local DriveState = require(script.Parent:WaitForChild("DriveState"))
@@ -3643,7 +3445,7 @@ task.spawn(function()
 end)
 
 -- ── Input ────────────────────────────────────────────────────────────────────
-local input = { throttle = 0, brake = 0, steer = 0, drift = false, boost = false }
+local input = { throttle = 0, brake = 0, steer = 0, drift = false }
 
 local function readGamepad(): (number, number, boolean)
 	local steer, throttle, drift = 0, 0, false
@@ -3686,7 +3488,7 @@ local function readInput(dt)
 	dt = math.clamp(dt or 1 / 60, 1 / 240, 1 / 30)
 	-- raw targets first (keyboard / pad / touch merged), then smoothed so a
 	-- keyboard tap is a ramp instead of a step (v0.7)
-	local tThrottle, tBrake, tSteer, tDrift, tBoost = 0, 0, 0, false, false
+	local tThrottle, tBrake, tSteer, tDrift = 0, 0, 0, false
 
 	if not UserInputService:GetFocusedTextBox() then
 		tThrottle = (isDown(Enum.KeyCode.W) or isDown(Enum.KeyCode.Up)) and 1 or 0
@@ -3708,16 +3510,6 @@ local function readInput(dt)
 			tDrift = true
 		end
 
-		tBoost = isDown(F.BoostKey)
-		if not tBoost then
-			for _, pad in ipairs(UserInputService:GetConnectedGamepads()) do
-				if UserInputService:IsGamepadButtonDown(pad, Enum.KeyCode.ButtonY) then
-					tBoost = true
-					break
-				end
-			end
-		end
-
 		-- touch controls write into InputRelay; keyboard/pad always wins by max()
 		if InputRelay.active then
 			if math.abs(InputRelay.steer) > 0.02 then
@@ -3727,9 +3519,6 @@ local function readInput(dt)
 			tBrake = math.max(tBrake, InputRelay.brake)
 			if InputRelay.drift then
 				tDrift = true
-			end
-			if InputRelay.boost then
-				tBoost = true
 			end
 		end
 	end
@@ -3741,7 +3530,6 @@ local function readInput(dt)
 	if input.throttle < 0.03 then input.throttle = 0 end
 	if input.brake < 0.03 then input.brake = 0 end
 	input.drift = tDrift
-	input.boost = tBoost
 end
 
 -- ── Shared state (read by CharacterCoupling, the HUDs, the camera) ───────────
@@ -3764,19 +3552,25 @@ local driveState = {
 	cameraShakeEnabled = true,
 	loopDone = 0,
 	yaw = 0,
+	yawRate = 0,
 	up = Vector3.yAxis,
 	roll = 0,
 	pitch = 0,
 	shake = 0,
 	wobble = 0,
 
-	-- afterburner
-	heat = 0,
-	boosting = false,
-	overheated = false,
-	hasBoost = false,
-	boostHeld = false,
-	thrusters = false,
+	-- physical avatar/cart interaction
+	flatSpeed = 0,
+	gripEngaged = false,
+	gripLeft = 0,
+	gripRight = 0,
+	pushAccel = 0,
+	pushEffort = 0,
+	steerEffort = 0,
+	couplePhase = "none",
+	coupleDistance = 0,
+	animationState = "none",
+	animationSpeed = 0,
 
 	-- scoring
 	score = 0,
@@ -3825,19 +3619,30 @@ local function unbind()
 		coupling = nil
 	end
 	if chassis then
-		for _, name in ipairs({ "DriveForce", "DriveAlign" }) do
+		for _, name in ipairs({ "EnvironmentForce", "StabilityAlign", "DriveForce", "DriveAlign" }) do
 			local inst = chassis:FindFirstChild(name)
 			if inst then
 				inst:Destroy()
 			end
 		end
 	end
-	if activeCart then
-		CartUpgrades.forget(activeCart)
-	end
 	activeCart = nil
 	chassis = nil
+	homeCF = nil
 	driveState.cart = nil
+	driveState.speed = 0
+	driveState.flatSpeed = 0
+	driveState.slip = 0
+	driveState.grounded = true
+	driveState.airborne = false
+	driveState.gripEngaged = false
+	driveState.pushAccel = 0
+	driveState.pushEffort = 0
+	driveState.steerEffort = 0
+	input.throttle = 0
+	input.brake = 0
+	input.steer = 0
+	input.drift = false
 end
 
 local CORNER_OFFSETS = {
@@ -3849,7 +3654,11 @@ local CORNER_OFFSETS = {
 -- grounded when at least two corners (or the centre) agree. Also reports the
 -- centre hit's material/instance for surface-aware driving.
 local function probeGround(chassisPart: BasePart, up: Vector3): (Vector3, boolean, BasePart?, string)
-	rayParams.FilterDescendantsInstances = { chassisPart.Parent }
+	local exclusions = { chassisPart.Parent }
+	if player.Character then
+		table.insert(exclusions, player.Character)
+	end
+	rayParams.FilterDescendantsInstances = exclusions
 	local rayLen = chassisPart.Size.Y * 0.5 + 0.85
 	local cf = chassisPart.CFrame
 
@@ -3880,6 +3689,7 @@ end
 
 local zoneParams = OverlapParams.new()
 zoneParams.MaxParts = 48
+zoneParams.FilterType = Enum.RaycastFilterType.Exclude
 
 local function resetCart()
 	local cart = activeCart
@@ -3912,6 +3722,9 @@ local function resetCart()
 	chassisPart.AssemblyLinearVelocity = Vector3.zero
 	chassisPart.AssemblyAngularVelocity = Vector3.zero
 	chassisPart.CFrame = target * CFrame.new(0, CartConfig.Rig.RideHeight * (CartConfig.Rig.Scale or 1), 0)
+	if coupling then
+		coupling:reset()
+	end
 	driveState.yaw = math.atan2(-target.LookVector.X, -target.LookVector.Z)
 	driveState.roll = 0
 	driveState.pitch = 0
@@ -3936,29 +3749,41 @@ local function bind(cart: Model)
 	driveState.cart = cart
 	homeCF = primary.CFrame * CFrame.new(0, -CartConfig.Rig.RideHeight * (CartConfig.Rig.Scale or 1), 0)
 
-	local thrustAtt = primary:FindFirstChild("Thrust")
-	if not thrustAtt then
-		thrustAtt = Instance.new("Attachment")
-		thrustAtt.Name = "Thrust"
-		thrustAtt.Parent = primary
+	local driveAtt = primary:FindFirstChild("DriveAnchor")
+	if not driveAtt then
+		driveAtt = Instance.new("Attachment")
+		driveAtt.Name = "DriveAnchor"
+		driveAtt.Parent = primary
 	end
 
+	local stabilityAtt = primary:FindFirstChild("StabilityAnchor")
+	if not stabilityAtt then
+		stabilityAtt = Instance.new("Attachment")
+		stabilityAtt.Name = "StabilityAnchor"
+		stabilityAtt.Parent = primary
+	end
+	stabilityAtt.Axis = Vector3.yAxis
+	stabilityAtt.SecondaryAxis = Vector3.new(0, 0, -1)
+
 	local vf = Instance.new("VectorForce")
-	vf.Name = "DriveForce"
-	vf.Attachment0 = thrustAtt
+	vf.Name = "EnvironmentForce"
+	vf.Attachment0 = driveAtt
 	vf.RelativeTo = Enum.ActuatorRelativeTo.Attachment0
 	vf.ApplyAtCenterOfMass = true
 	vf.Force = Vector3.zero
 	vf.Parent = primary
 
 	local align = Instance.new("AlignOrientation")
-	align.Name = "DriveAlign"
+	align.Name = "StabilityAlign"
 	align.Mode = Enum.OrientationAlignmentMode.OneAttachment
-	align.Attachment0 = thrustAtt
+	align.Attachment0 = stabilityAtt
+	align.PrimaryAxis = Vector3.yAxis
+	align.SecondaryAxis = primary.CFrame.LookVector
+	align.AlignType = Enum.AlignType.PrimaryAxisParallel
 	align.MaxTorque = P.MaxTorque
 	align.MaxAngularVelocity = math.huge
 	align.RigidityEnabled = false
-	align.Responsiveness = P.YawResponsiveness
+	align.Responsiveness = P.StabilityResponsiveness
 	align.Parent = primary
 
 	do
@@ -3970,8 +3795,6 @@ local function bind(cart: Model)
 	end
 
 	coupling = CharacterCoupling.new(player, cart, driveState)
-	CartUpgrades.ensureFlames(cart)
-	driveState.hasBoost = CartUpgrades.hasAfterburner(cart)
 	do
 		local savedBest = player:GetAttribute("BestScore")
 		if type(savedBest) == "number" and savedBest > driveState.bestScore then
@@ -3981,7 +3804,6 @@ local function bind(cart: Model)
 
 	local wasGrounded = true
 	local prevVy = 0
-	local prevDriftInput = false
 	-- surface zones (BoostPad / OilSlick / GravelPatch / DeliveryPad)
 	local zoneTimer = 0
 	local zoneBoost = false
@@ -4041,6 +3863,11 @@ local function bind(cart: Model)
 		end
 		cart:SetAttribute("ImpactId", impactCounter)
 		cart:SetAttribute("ImpactStrength", strength)
+		if metaRemote then
+			metaRemote:FireServer({
+				kind = "impact", impactId = impactCounter, strength = strength,
+			})
+		end
 		if isCone and ancestor and now - (coneHitAt[ancestor] or -9) > 1.2 then
 			coneHitAt[ancestor] = now
 			local pts = math.floor(S.ConePoints * driveState.multiplier)
@@ -4068,18 +3895,23 @@ local function bind(cart: Model)
 		driveState.up = driveState.up:Lerp(normal, math.clamp(dt * P.GroundNormalRate, 0, 1)).Unit
 		local up = driveState.up
 
-		-- ── Local axes ────────────────────────────────────────────────────
-		local heading = CFrame.Angles(0, driveState.yaw, 0) * Vector3.new(0, 0, -1)
-		local flatFwd = heading - up * heading:Dot(up)
-		if flatFwd.Magnitude < 1e-4 then
-			flatFwd = Vector3.new(0, 0, -1)
+		-- ── Local axes: follow the physical chassis, never a scripted yaw ───
+		local look = primary.CFrame.LookVector
+		local heading = look - up * look:Dot(up)
+		if heading.Magnitude < 1e-4 then
+			heading = Vector3.new(0, 0, -1) + up * up.Z
 		end
-		flatFwd = flatFwd.Unit
+		local flatFwd = heading.Unit
 		local rightDir = flatFwd:Cross(up).Unit
+		driveState.yaw = math.atan2(-flatFwd.X, -flatFwd.Z)
+		-- World Y is not yaw on a pitched/rolled cart. Damping must oppose the
+		-- measured rotation around the chassis' own up axis instead.
+		driveState.yawRate = primary.AssemblyAngularVelocity:Dot(primary.CFrame.UpVector)
 
 		local fwdSpeed = vel:Dot(flatFwd)
 		local latSpeed = vel:Dot(rightDir)
 		local speed = vel.Magnitude
+		local flatSpeed = Vector3.new(vel.X, 0, vel.Z).Magnitude
 
 		-- ── Surface zones (proximity volumes in the arena) ────────────────
 		zoneTimer = zoneTimer - dt
@@ -4115,18 +3947,9 @@ local function bind(cart: Model)
 			end
 		end
 
-		-- ── Steering ──────────────────────────────────────────────────────
-		local speedAuth = math.clamp(speed / P.SteerFullSpeed, P.SteerAuthFloor, 1)
-		local dirSign = (fwdSpeed < -2) and -1 or 1
-		local steerRate = P.SteerRate * speedAuth * (driveState.drifting and P.DriftSteerMul or 1)
-		if grounded then
-			driveState.yaw = driveState.yaw - input.steer * steerRate * dt * dirSign
-		else
-			-- a little yaw authority in the air: you can line up your landing
-			driveState.yaw = driveState.yaw - input.steer * P.SteerRate * P.AirSteerMul * dt
-		end
-		driveState.yaw = (driveState.yaw + math.pi) % (2 * math.pi) - math.pi
-
+		-- Drift is reduced lateral grip and altered steering effort. Steering
+		-- itself is created later by differential hand forces, not by changing
+		-- driveState.yaw or directly rotating the rigid body.
 		-- ── Drift state ───────────────────────────────────────────────────
 		local slip = 0
 		if speed > 4 then
@@ -4146,56 +3969,8 @@ local function bind(cart: Model)
 			driveState.drifting = false
 		end
 
-		-- drift initiation kick: tapping drift throws the tail out instead of
-		-- merely waiting for slip to develop (v0.7)
-		if input.drift and not prevDriftInput and grounded and speed > P.DriftMinSpeed then
-			local kickSign = 1
-			if math.abs(input.steer) > 0.1 then
-				kickSign = math.sign(input.steer)
-			elseif slip ~= 0 then
-				kickSign = math.sign(slip)
-			end
-			driveState.yaw = driveState.yaw - kickSign * P.DriftKick
-			primary.AssemblyLinearVelocity = primary.AssemblyLinearVelocity
-				+ rightDir * (kickSign * 2.5)
-		end
-		prevDriftInput = input.drift
-
-		-- ── Forces ────────────────────────────────────────────────────────
-		-- mountable upgrades -> a local-space accel vector + a speed-cap bonus
-		local extraAccel, boostCap = CartUpgrades.step(cart, dt, {
-			boost = input.boost,
-			drifting = driveState.drifting,
-			slip = slip,
-			speed = speed,
-			fwdSpeed = fwdSpeed,
-			throttle = input.throttle,
-			grounded = grounded,
-		})
-		CartUpgrades.updateFlames(cart, dt)
-
-		if zoneBoost and grounded then
-			boostCap = boostCap + 30
-			local localBoost = primary.CFrame.Rotation:Inverse() * (flatFwd * P.BoostPadAccel)
-			extraAccel = extraAccel + localBoost
-		end
-
-		local thrustAccel = 0
-		if grounded then
-			if input.throttle > 0 and fwdSpeed < P.MaxSpeed + boostCap then
-				thrustAccel = P.Accel * input.throttle
-			end
-			if input.brake > 0 then
-				if fwdSpeed > 1 then
-					thrustAccel = thrustAccel - P.Brake * input.brake
-				elseif fwdSpeed > -P.ReverseMaxSpeed then
-					thrustAccel = thrustAccel - P.Accel * 0.55 * input.brake
-				end
-			end
-		end
-		if driveState.drifting then
-			thrustAccel = thrustAccel * (1 - P.DriftThrottleCut)
-		end
+		-- ── Forces: environment only, no player propulsion or engine upgrades ─
+		local boostAccel = (zoneBoost and grounded) and P.BoostPadAccel or 0
 
 		local dragAccel = -fwdSpeed * P.CoastDrag
 		if input.throttle < 0.05 and input.brake < 0.05 then
@@ -4214,35 +3989,51 @@ local function bind(cart: Model)
 		end
 		grip = grip * zoneGripMul
 		local latAccel = -latSpeed * grip
-
 		local downforce = driveState.drifting and P.DownforceDrift or P.Downforce
 
-		vf.Force = Vector3.new(
-			latAccel * mass,
-			-downforce * mass,
-			-(thrustAccel + dragAccel) * mass
-		) + extraAccel * mass
+		-- VectorForce is attachment-relative. Build the acceleration in the
+		-- measured world basis first, then convert the complete vector into
+		-- DriveAnchor's axes. Mixing world components with local X/Y/Z makes
+		-- drag/downforce/boost point the wrong way after yaw, pitch, or roll.
+		local worldForce = rightDir * (latAccel * mass)
+			+ (-up) * (downforce * mass)
+			+ flatFwd * ((dragAccel + boostAccel) * mass)
+		vf.Force = driveAtt.WorldCFrame.Rotation:Inverse() * worldForce
+		if coupling then
+			coupling:applyDrive(dt, input, {
+				grounded = grounded,
+				drifting = driveState.drifting,
+				speed = speed,
+				flatSpeed = flatSpeed,
+				fwdSpeed = fwdSpeed,
+				yawRate = driveState.yawRate,
+			})
+		end
 
-		-- ── Orientation target (flush with the slope + lean + wobble) ─────
+		-- ── Stability orientation (ground normal only; lean/wobble are visual) ─
 		driveState.wobble = driveState.wobble * math.exp(-P.LandingWobbleDecay * dt)
-		local wobbleAngle = driveState.wobble * math.sin(os.clock() * 21)
 
 		local rollTarget = math.clamp(-latSpeed * P.LeanRollGain, -P.LeanRollMax, P.LeanRollMax)
-		local pitchTarget = math.clamp(thrustAccel * P.LeanPitchGain, -P.LeanPitchMax, P.LeanPitchMax)
-			+ (boostCap > 0 and 0.025 or 0)
+		local pitchTarget = math.clamp(driveState.pushAccel * P.LeanPitchGain,
+			-P.LeanPitchMax, P.LeanPitchMax) + (zoneBoost and 0.025 or 0)
 		local k = math.clamp(dt * P.LeanSmooth, 0, 1)
 		driveState.roll = driveState.roll + (rollTarget - driveState.roll) * k
 		driveState.pitch = driveState.pitch + (pitchTarget - driveState.pitch) * k
 
-		align.CFrame = CFrame.fromMatrix(primary.Position, rightDir, up)
-			* CFrame.Angles(driveState.pitch + wobbleAngle * 0.6, 0, driveState.roll + wobbleAngle)
+		-- Only the local up axis is constrained. The target yaw is deliberately
+		-- not written: differential hand torque owns steering and yaw rate.
+		align.PrimaryAxis = up
+		-- Attachment Axis is local X and SecondaryAxis is local Y. With the
+		-- attachment's local Y pointing forward, the goal's secondary axis must
+		-- be forward too; using rightDir here would request a 90° heading turn.
+		align.SecondaryAxis = flatFwd
 
 		if not grounded then
-			align.Responsiveness = P.YawResponsivenessAir
+			align.Responsiveness = P.StabilityResponsivenessAir
 		elseif driveState.drifting then
-			align.Responsiveness = P.YawResponsivenessDrift
+			align.Responsiveness = P.StabilityResponsivenessDrift
 		else
-			align.Responsiveness = P.YawResponsiveness
+			align.Responsiveness = P.StabilityResponsiveness
 		end
 
 		-- ── Landing ───────────────────────────────────────────────────────
@@ -4340,7 +4131,8 @@ local function bind(cart: Model)
 			end
 
 			-- ── delivery: stopped on the pad with the cargo aboard ──────────
-			if zoneDelivery and grounded and speed < 10 and os.clock() > deliveryCooldownUntil then
+			if zoneDelivery and grounded and speed < 10 and cart:GetAttribute("Cargo") == true
+				and os.clock() > deliveryCooldownUntil then
 				deliveryCooldownUntil = os.clock() + 12
 				local pts = math.floor(S.DeliveryPoints * driveState.multiplier)
 				driveState.score = driveState.score + pts
@@ -4360,6 +4152,7 @@ local function bind(cart: Model)
 
 		-- ── Publish state ─────────────────────────────────────────────────
 		driveState.speed = speed
+		driveState.flatSpeed = flatSpeed
 		driveState.slip = slip
 		driveState.grounded = grounded
 		driveState.airborne = not grounded
@@ -4383,14 +4176,6 @@ local function bind(cart: Model)
 				})
 			end
 		end
-
-		local boostStatus = CartUpgrades.status(cart)
-		driveState.heat = boostStatus.heat
-		driveState.boosting = boostStatus.active
-		driveState.overheated = boostStatus.locked > 0
-		driveState.hasBoost = CartUpgrades.hasAfterburner(cart)
-		driveState.boostHeld = input.boost
-		driveState.thrusters = boostStatus.thrusters == true
 
 		if InputRelay.resetRequest then
 			InputRelay.resetRequest = false
@@ -4439,14 +4224,26 @@ UserInputService.InputBegan:Connect(function(inputObj, processed)
 	end
 end)
 
--- ── Camera: FOV with speed, boost punch, look-ahead, roll-follow, pull-in ──
-local camPrevBoosting = false
-local camBoostPunch = 0
+-- A lost window must not leave a pedal or touch steering latched. The next
+-- heartbeat will re-read real input; until then all drive effort is zero.
+UserInputService.WindowFocusReleased:Connect(function()
+	InputRelay.reset()
+	input.throttle = 0
+	input.brake = 0
+	input.steer = 0
+	input.drift = false
+	driveState.throttle = 0
+	driveState.brake = 0
+	driveState.steer = 0
+end)
+
+-- ── Camera: FOV with speed, look-ahead, roll-follow, pull-in ───────────────
 local camRollSmooth = 0
 local camYawSmooth = 0
 local boostPadParts = nil
 local boostPadsSearched = false
 local pullParams = RaycastParams.new()
+pullParams.FilterType = Enum.RaycastFilterType.Exclude
 pullParams.IgnoreWater = true
 
 RunService:BindToRenderStep("CartCamera", Enum.RenderPriority.Camera.Value + 1, function(dt)
@@ -4456,14 +4253,9 @@ RunService:BindToRenderStep("CartCamera", Enum.RenderPriority.Camera.Value + 1, 
 	end
 	dt = math.clamp(dt or 1 / 60, 1 / 240, 0.1)
 
-	-- FOV: speed stretch + boost punch on ignition
+	-- FOV: speed stretch only; acceleration comes from the avatar's pushing.
 	local t = math.clamp((driveState.speed - 25) / 70, 0, 1)
-	if driveState.boosting and not camPrevBoosting then
-		camBoostPunch = 1
-	end
-	camPrevBoosting = driveState.boosting == true
-	camBoostPunch = camBoostPunch * math.exp(-3 * dt)
-	local targetFov = 70 + 13 * t + (driveState.boosting and 7 or 0) + camBoostPunch * 6
+	local targetFov = 70 + 13 * t
 	cam.FieldOfView = cam.FieldOfView + (targetFov - cam.FieldOfView) * math.clamp(dt * 4, 0, 1)
 
 	local cartModel = driveState.cart
@@ -4580,6 +4372,7 @@ end)
 	If you ever run 30+ carts, gate this behind a distance check to the camera.
 ]]
 
+local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -4588,6 +4381,7 @@ local CartVFX = require(shared:WaitForChild("CartVFX"))
 local CartWheels = require(shared:WaitForChild("CartWheels"))
 
 local cartsFolder = workspace:WaitForChild("Carts")
+local localPlayer = Players.LocalPlayer
 
 local tracked = {}
 
@@ -4620,6 +4414,28 @@ cartsFolder.ChildAdded:Connect(function(cart)
 end)
 cartsFolder.ChildRemoved:Connect(untrack)
 
+-- Impact events are server-replicated so every non-owner client gets the same
+-- burst without relying on a client-written attribute arriving first.
+task.spawn(function()
+	local metaRemote = ReplicatedStorage:WaitForChild("CartMeta", 15)
+	if not metaRemote then
+		return
+	end
+	metaRemote.OnClientEvent:Connect(function(payload)
+		if type(payload) ~= "table" or payload.kind ~= "impact"
+			or type(payload.ownerUserId) ~= "number"
+			or payload.ownerUserId == localPlayer.UserId then
+			return
+		end
+		for _, cart in ipairs(cartsFolder:GetChildren()) do
+			if cart:IsA("Model") and cart:GetAttribute("OwnerUserId") == payload.ownerUserId then
+				CartVFX.impact(cart, tonumber(payload.strength) or 0.5, tonumber(payload.impactId))
+				break
+			end
+		end
+	end)
+end)
+
 local VFX_MAX_DISTANCE = 400 -- studs from the camera; beyond this, skip the per-frame work
 local WHEELS_MAX_DISTANCE = 220 -- distant carts keep their last wheel pose (invisible)
 
@@ -4649,30 +4465,17 @@ end)
             <string name="Name">CharacterCoupling</string>
             <string name="Source"><![CDATA[--!nonstrict
 --[[
-	CharacterCoupling  (v0.6 — the "he actually comes with the cart" version)
+	CharacterCoupling
+	Physical two-hand cart coupling.
 
-	WHAT WENT WRONG BEFORE
-	  * v0.4: the script called humanoid:Move() every frame so the run animation
-	    would play. A walking humanoid is an engine - it pushed the cart forever,
-	    so you could never stop.
-	  * v0.5: the fix removed the walking but left the humanoid standing under its
-	    own control, so the coupling spring could not actually drag it. The cart
-	    drove off and the player stayed behind.
+	The avatar has a soft root stance for stability, but propulsion and steering
+	come from force-limited hand contacts. CartDrive supplies input and ground
+	state; this module turns that effort into equal-and-opposite forces at the
+	handles and on the avatar. There is no scripted cart yaw or velocity impulse.
 
-	HOW IT WORKS NOW
-	  * The body is PlatformStand (+ constraints). A PlatformStand humanoid is
-	    driven purely by physics - AlignPosition/AlignOrientation move it, and no
-	    humanoid state machine fights back. This is rigid-agnostic: R15, R6 and
-	    Rthro all work, because nothing here touches a rig's joints or names.
-	  * The player's WASD is NOT hijacked: a PlatformStand humanoid ignores
-	    movement input by itself, so there is no PlayerModule fiddling and no way
-	    to leave someone frozen with disabled controls.
-	  * The grip points are built at runtime from the character's own standing
-	    height, so a tall Rthro avatar and a short R6 avatar both land correctly.
-	  * Animations are played by hand (run cycle while pushing, dangling freefall
-	    pose once the feet leave the ground) with the rig-appropriate asset ids.
-	  * Watchdog: if the cart is fast and the character is somehow not keeping up,
-	    the coupling releases itself and warns instead of dragging the player.
+	R15, R6, Rthro, and custom avatars use hand parts when available and fall
+	back to arm/root anchors. Animation clips are optional; procedural lean,
+	brace, roll, and landing poses remain available without uploaded assets.
 ]]
 
 local RunService = game:GetService("RunService")
@@ -4684,16 +4487,17 @@ local P = CartConfig.Physics
 local C = CartConfig.Coupling
 
 local HANG_ON_SPEED = P.AirSpeedForHang
-local HANG_OFF_SPEED = P.AirSpeedForHang - 9 -- hysteresis so it doesn't flicker
+local HANG_OFF_SPEED = P.AirSpeedForHang - 9
 
--- Roblox's own animations, so no uploads are needed.
 local ANIM = {
 	R15 = { run = "rbxassetid://507767714", dangle = "rbxassetid://507767968" },
 	R6 = { run = "rbxassetid://180426354", dangle = "rbxassetid://180436148" },
 }
 
--- Best source of truth: the animation ids the character's own Animate script is
--- using. Whatever rig the player has (R15, R6, Rthro, custom), those always fit.
+local function clamp(value, low, high)
+	return math.max(low, math.min(high, value))
+end
+
 local function charAnimId(character: Instance, name: string): string?
 	local animate = character:FindFirstChild("Animate")
 	if not animate then
@@ -4711,42 +4515,79 @@ local function charAnimId(character: Instance, name: string): string?
 	return nil
 end
 
-local STUCK_DISTANCE = C.StuckDistance -- studs behind the grip before we give up
-local STUCK_SPEED = C.StuckSpeed
+local function findPart(character: Instance, names: { string }): BasePart?
+	for _, name in ipairs(names) do
+		local part = character:FindFirstChild(name, true)
+		if part and part:IsA("BasePart") then
+			return part :: BasePart
+		end
+	end
+	return nil
+end
+
+local function destroyInstance(inst: Instance?)
+	if inst and inst.Parent then
+		pcall(function()
+			inst:Destroy()
+		end)
+	end
+end
 
 local CharacterCoupling = {}
 CharacterCoupling.__index = CharacterCoupling
 
--- ── Setup ────────────────────────────────────────────────────────────────────
 function CharacterCoupling.new(player: Player, cart: Model, driveState): any
 	local self = setmetatable({}, CharacterCoupling)
 	self.player = player
 	self.cart = cart
 	self.driveState = driveState
 	self.phase = "Push"
+	self.animationState = "none"
+	self.currentTrack = nil
 	self.prevGrounded = true
 	self.landDip = 0
 
 	self.humanoid = nil
 	self.root = nil
 	self.rootAttachment = nil
-	self.alignPosition = nil
-	self.alignOrientation = nil
+	self.stancePosition = nil
+	self.stanceGyro = nil
 	self.runAtt = nil
 	self.dangleAtt = nil
 	self.runtimeGrips = {}
+	self.characterAttachments = {}
+	self.handAttachments = {}
+	self.handConstraints = {}
+	self.cartHandGrips = {}
+	self.forceLeft = nil
+	self.forceRight = nil
+	self.reactionForce = nil
 	self.tracks = {}
+	self.hasHandGrips = false
+	self.gripEngaged = false
+	self.gripGrace = 0
+	self.leftDistance = math.huge
+	self.rightDistance = math.huge
 	self.stuckTime = 0
 	self.released = false
 	self.destroyed = false
+	self.bindingId = 0
 	self.diedConn = nil
 	self.savedWalkSpeed = nil
 	self.savedAutoRotate = nil
+	self.savedPlatformStand = nil
 	self.conns = {}
 
 	if driveState then
 		driveState.couplePhase = "none"
 		driveState.coupleDistance = 0
+		driveState.animationState = "none"
+		driveState.gripEngaged = false
+		driveState.gripLeft = 0
+		driveState.gripRight = 0
+		driveState.pushAccel = 0
+		driveState.pushEffort = 0
+		driveState.steerEffort = 0
 	end
 
 	table.insert(self.conns, player.CharacterAdded:Connect(function(character)
@@ -4756,59 +4597,86 @@ function CharacterCoupling.new(player: Player, cart: Model, driveState): any
 		self:_bindCharacter(player.Character)
 	end
 
-	table.insert(self.conns, RunService.RenderStepped:Connect(function(dt)
+	table.insert(self.conns, RunService.Heartbeat:Connect(function(dt)
 		self:_step(dt)
 	end))
 
 	return self
 end
 
--- ── Cleanup ──────────────────────────────────────────────────────────────────
 function CharacterCoupling:_clearCharacter()
 	if self.diedConn then
 		self.diedConn:Disconnect()
 		self.diedConn = nil
 	end
-	for _, inst in ipairs({ self.alignPosition, self.alignOrientation, self.rootAttachment }) do
-		if inst then
-			inst:Destroy()
-		end
+
+	destroyInstance(self.stancePosition)
+	destroyInstance(self.stanceGyro)
+	destroyInstance(self.rootAttachment)
+	for _, constraint in pairs(self.handConstraints) do
+		destroyInstance(constraint.position)
+		destroyInstance(constraint.orientation)
 	end
+	destroyInstance(self.forceLeft)
+	destroyInstance(self.forceRight)
+	destroyInstance(self.reactionForce)
 	for _, att in ipairs(self.runtimeGrips) do
-		if att and att.Parent then
-			att:Destroy()
-		end
+		destroyInstance(att)
 	end
-	table.clear(self.runtimeGrips)
+	for _, att in ipairs(self.characterAttachments) do
+		destroyInstance(att)
+	end
 
 	for _, track in pairs(self.tracks) do
 		pcall(function()
 			track:Stop(0.1)
 		end)
 	end
-	table.clear(self.tracks)
 
 	if self.humanoid and self.humanoid.Parent then
-		self.humanoid.PlatformStand = false
+		if self.savedPlatformStand ~= nil then
+			self.humanoid.PlatformStand = self.savedPlatformStand
+		else
+			self.humanoid.PlatformStand = false
+		end
 		self.humanoid.WalkSpeed = self.savedWalkSpeed or 16
 		if self.savedAutoRotate ~= nil then
 			self.humanoid.AutoRotate = self.savedAutoRotate
 		end
 	end
-	self.savedWalkSpeed = nil
-	self.savedAutoRotate = nil
 
-	self.alignPosition = nil
-	self.alignOrientation = nil
+	self.stancePosition = nil
+	self.stanceGyro = nil
 	self.rootAttachment = nil
+	self.runAtt = nil
+	self.dangleAtt = nil
+	self.forceLeft = nil
+	self.forceRight = nil
+	self.reactionForce = nil
 	self.humanoid = nil
 	self.root = nil
+	self.currentTrack = nil
+	self.gripEngaged = false
+	self.hasHandGrips = false
+	self.cartPushGrip = nil
+	self.cartHangGrip = nil
+	table.clear(self.runtimeGrips)
+	table.clear(self.characterAttachments)
+	table.clear(self.handAttachments)
+	table.clear(self.handConstraints)
+	table.clear(self.cartHandGrips)
+	table.clear(self.tracks)
+	self.savedWalkSpeed = nil
+	self.savedAutoRotate = nil
+	self.savedPlatformStand = nil
 end
 
--- ── Animations ───────────────────────────────────────────────────────────────
 function CharacterCoupling:_loadTrack(humanoid: Humanoid, id: string): any
+	if not id or id == "" then
+		return nil
+	end
 	local animator = humanoid:FindFirstChildOfClass("Animator")
-	if not animator or id == "" then
+	if not animator then
 		return nil
 	end
 	local anim = Instance.new("Animation")
@@ -4824,28 +4692,76 @@ function CharacterCoupling:_loadTrack(humanoid: Humanoid, id: string): any
 	return track
 end
 
-function CharacterCoupling:_play(key: string, speedScale: number)
-	local track = self.tracks[key]
-	if not track then
-		return
-	end
-	for otherKey, other in pairs(self.tracks) do
-		if otherKey ~= key and other.IsPlaying then
-			other:Stop(0.15)
+function CharacterCoupling:_play(key: string?, speedScale: number)
+	if key ~= self.currentTrack then
+		local previous = self.currentTrack and self.tracks[self.currentTrack] or nil
+		if previous then
+			pcall(function()
+				previous:Stop(0.15)
+			end)
+		end
+		self.currentTrack = key
+		local nextTrack = key and self.tracks[key] or nil
+		if nextTrack then
+			nextTrack:Play(0.15)
 		end
 	end
-	if not track.IsPlaying then
-		track:Play(0.15)
+	local track = key and self.tracks[key] or nil
+	if track then
+		track:AdjustSpeed(math.max(0.01, speedScale))
 	end
-	track:AdjustSpeed(speedScale)
 end
 
--- ── Bind ─────────────────────────────────────────────────────────────────────
+function CharacterCoupling:_loadAnimations(character: Model)
+	local humanoid = self.humanoid
+	if not humanoid then
+		return
+	end
+	local rigKey = (humanoid.RigType == Enum.HumanoidRigType.R6) and "R6" or "R15"
+	local ids = ANIM[rigKey] or ANIM.R15
+	local cfgAnim = C.Animations or {}
+	local function pick(cfgId, animName, fallback)
+		if cfgId and cfgId ~= "" then
+			return cfgId
+		end
+		return charAnimId(character, animName) or fallback
+	end
+
+	local runId = pick(cfgAnim.PushLoop, "run", ids.run)
+	if runId == ids.run then
+		runId = charAnimId(character, "walk") or runId
+	end
+	local idleId = pick(cfgAnim.Idle, "idle", "")
+	local dangleId = pick(cfgAnim.HangIdle, "fall", ids.dangle)
+	self.tracks.run = self:_loadTrack(humanoid, runId)
+	self.tracks.idle = idleId ~= "" and self:_loadTrack(humanoid, idleId) or nil
+	self.tracks.dangle = self:_loadTrack(humanoid, dangleId)
+	-- Turn/brace clips are optional. Without uploads, procedural poses are used
+	-- instead of loading duplicate copies of the same fallback animation.
+	self.tracks.brace = (cfgAnim.Brace and cfgAnim.Brace ~= "")
+		and self:_loadTrack(humanoid, cfgAnim.Brace) or nil
+	self.tracks.pushL = (cfgAnim.PushTurnLeft and cfgAnim.PushTurnLeft ~= "")
+		and self:_loadTrack(humanoid, cfgAnim.PushTurnLeft) or nil
+	self.tracks.pushR = (cfgAnim.PushTurnRight and cfgAnim.PushTurnRight ~= "")
+		and self:_loadTrack(humanoid, cfgAnim.PushTurnRight) or nil
+	self.tracks.hangAccel = (cfgAnim.HangAccel and cfgAnim.HangAccel ~= "")
+		and self:_loadTrack(humanoid, cfgAnim.HangAccel) or nil
+	self.tracks.hangL = (cfgAnim.HangTurnLeft and cfgAnim.HangTurnLeft ~= "")
+		and self:_loadTrack(humanoid, cfgAnim.HangTurnLeft) or nil
+	self.tracks.hangR = (cfgAnim.HangTurnRight and cfgAnim.HangTurnRight ~= "")
+		and self:_loadTrack(humanoid, cfgAnim.HangTurnRight) or nil
+	if not self.tracks.run then
+		warn("[CartCoupling] run animation failed to load for " .. rigKey)
+	end
+end
+
 function CharacterCoupling:_bindCharacter(character: Model)
+	self.bindingId += 1
+	local bindingId = self.bindingId
 	task.spawn(function()
 		local humanoid = character:WaitForChild("Humanoid", 10)
 		local root = character:WaitForChild("HumanoidRootPart", 10)
-		if self.destroyed then
+		if self.destroyed or bindingId ~= self.bindingId or character ~= self.player.Character then
 			return
 		end
 		local chassis = self.cart and self.cart.PrimaryPart
@@ -4860,7 +4776,6 @@ function CharacterCoupling:_bindCharacter(character: Model)
 		self.humanoid = humanoid
 		self.root = root
 
-		-- the cart's own grips, used only for their Z (how far behind to stand)
 		self.cartPushGrip = chassis:FindFirstChild("GripPush")
 		self.cartHangGrip = chassis:FindFirstChild("GripHang")
 		if not self.cartPushGrip then
@@ -4869,179 +4784,367 @@ function CharacterCoupling:_bindCharacter(character: Model)
 		end
 
 		local S = self.cart:GetAttribute("Scale") or CartConfig.Rig.Scale or 1
-		local rideHeight = chassis.Size.Y * 0.5          -- the collider reaches the ground
-		local groundY = chassis.Position.Y - rideHeight
-		local pushZ = self.cartPushGrip.Position.Z
-		local hangZ = self.cartHangGrip and self.cartHangGrip.Position.Z or (pushZ + 0.65 * S)
-
-		-- how tall is THIS character when it stands? measured, not assumed, so
-		-- R15, R6, Rthro and scaled avatars all end up at the right height.
-		local standHeight = 3.0
-		do
-			local params = RaycastParams.new()
-			params.FilterType = Enum.RaycastFilterType.Exclude
-			params.FilterDescendantsInstances = { character }
-			local hit = workspace:Raycast(root.Position, Vector3.new(0, -8, 0), params)
-			if hit then
-				standHeight = math.clamp(root.Position.Y - hit.Position.Y, 1.5, 6.5)
-			else
-				standHeight = math.clamp(humanoid.HipHeight + root.Size.Y * 0.5, 1.5, 6.5)
+		local function ensureCartGrip(name: string, cf: CFrame): Attachment
+			local existing = chassis:FindFirstChild(name)
+			if existing and existing:IsA("Attachment") then
+				return existing :: Attachment
 			end
-		end
-
-		local rootWorldY = groundY + standHeight
-		local localRootY = chassis.CFrame:PointToObjectSpace(
-			Vector3.new(root.Position.X, rootWorldY, root.Position.Z)).Y
-
-		-- ── stand behind the handle ──────────────────────────────────────────
-		do
-			local gripWorld = chassis.CFrame * Vector3.new(0, localRootY, pushZ)
-			local flat = Vector3.new(gripWorld.X, rootWorldY, gripWorld.Z)
-			local face = flat + chassis.CFrame.LookVector
-			character:PivotTo(CFrame.new(flat, face))
-		end
-
-		-- ── runtime grip attachments (same world height as the chest) ────────
-		local function makeGrip(name: string, localY: number, localZ: number): Attachment
 			local att = Instance.new("Attachment")
 			att.Name = name
-			att.Position = Vector3.new(0, localY, localZ)
+			att.CFrame = cf
 			att.Parent = chassis
 			table.insert(self.runtimeGrips, att)
 			return att
 		end
 
-		self.runAtt = makeGrip("CartGripRun", localRootY, pushZ)
-		self.dangleAtt = makeGrip("CartGripDangle", localRootY - 0.55 * S, hangZ)
+		local halfW = (CartConfig.Rig.BasketWidth * 0.5 - 0.3) * S
+		local handleY = CartConfig.Rig.HandleY * S
+		local handleZ = (CartConfig.Rig.BasketLength * 0.5 - 0.1) * S
+		local hangY = (2.55 - CartConfig.Rig.RideHeight * S) / S
+		local hangZ = (CartConfig.Rig.BasketLength * 0.5 + 1.15) * S
+		self.cartHandGrips.left = ensureCartGrip("GripLeft", CFrame.new(-halfW, handleY, handleZ))
+		self.cartHandGrips.right = ensureCartGrip("GripRight", CFrame.new(halfW, handleY, handleZ))
+		self.cartHandGrips.hangLeft = ensureCartGrip("GripHangLeft", CFrame.new(-halfW, hangY, hangZ))
+		self.cartHandGrips.hangRight = ensureCartGrip("GripHangRight", CFrame.new(halfW, hangY, hangZ))
 
-		-- ── the character's side of the constraint ───────────────────────────
-		local attach = Instance.new("Attachment")
-		attach.Name = "CartGrip"
-		attach.CFrame = CFrame.new(0, 0, 0)
-		attach.Parent = root
-		self.rootAttachment = attach
+		-- Measure against the ground, explicitly excluding the cart so a raised
+		-- handle cannot be mistaken for the avatar's feet.
+		local standHeight = clamp(humanoid.HipHeight + root.Size.Y * 0.5, 1.5, 6.5)
+		do
+			local params = RaycastParams.new()
+			params.FilterType = Enum.RaycastFilterType.Exclude
+			params.FilterDescendantsInstances = { character, self.cart }
+			local hit = workspace:Raycast(root.Position, Vector3.new(0, -10, 0), params)
+			if hit then
+				standHeight = clamp(root.Position.Y - hit.Position.Y, 1.5, 6.5)
+			end
+		end
 
-		local ap = Instance.new("AlignPosition")
-		ap.Name = "CartCouplePosition"
-		ap.Mode = Enum.PositionAlignmentMode.TwoAttachments
-		ap.Attachment0 = attach
-		ap.Attachment1 = self.runAtt
-		ap.ApplyAtCenterOfMass = false
-		ap.MaxForce = C.PushMaxForce
-		ap.Responsiveness = C.PushResponsiveness
-		ap.Parent = root
-		self.alignPosition = ap
+		local groundY = chassis.Position.Y - chassis.Size.Y * 0.5
+		local rootWorldY = groundY + standHeight
+		local pushZ = self.cartPushGrip.Position.Z
+		local hangPushZ = self.cartHangGrip and self.cartHangGrip.Position.Z or (pushZ + 0.65 * S)
+		local localRootY = chassis.CFrame:PointToObjectSpace(
+			Vector3.new(root.Position.X, rootWorldY, root.Position.Z)).Y
 
-		local ao = Instance.new("AlignOrientation")
-		ao.Name = "CartCoupleOrientation"
-		ao.Mode = Enum.OrientationAlignmentMode.TwoAttachments
-		ao.Attachment0 = attach
-		ao.Attachment1 = self.runAtt
-		ao.MaxTorque = C.OrientationMaxTorque
-		ao.Responsiveness = C.PushOrientationResponsiveness
-		ao.RigidityEnabled = false
-		ao.ReactionTorqueEnabled = false
-		ao.Parent = root
-		self.alignOrientation = ao
+		do
+			local gripWorld = chassis.CFrame * Vector3.new(0, localRootY, pushZ)
+			local flat = Vector3.new(gripWorld.X, rootWorldY, gripWorld.Z)
+			character:PivotTo(CFrame.new(flat, flat + chassis.CFrame.LookVector))
+		end
 
-		-- ── hand the body over to physics ────────────────────────────────────
+		local function makeRuntimeGrip(name: string, localY: number, localZ: number): Attachment
+			local att = Instance.new("Attachment")
+			att.Name = name
+			att.CFrame = CFrame.new(0, localY, localZ)
+			att.Parent = chassis
+			table.insert(self.runtimeGrips, att)
+			return att
+		end
+		self.runAtt = makeRuntimeGrip("CartGripRun", localRootY, pushZ)
+		self.dangleAtt = makeRuntimeGrip("CartGripDangle", localRootY - 0.55 * S, hangPushZ)
+
+		local rootAtt = Instance.new("Attachment")
+		rootAtt.Name = "CartGrip"
+		rootAtt.CFrame = CFrame.new()
+		rootAtt.Parent = root
+		table.insert(self.characterAttachments, rootAtt)
+		self.rootAttachment = rootAtt
+
+		-- Secondary stance only. BodyPosition/BodyGyro act on the avatar and do
+		-- not attach it to the cart; the hand constraints are the sole rigid
+		-- player/cart connection. The stance target is updated in _step.
+		local bp = Instance.new("BodyPosition")
+		bp.Name = "CartStancePosition"
+		bp.MaxForce = C.StanceMaxForce
+		bp.P = C.StancePositionP
+		bp.D = C.StancePositionD
+		bp.Position = root.Position
+		bp.Parent = root
+		self.stancePosition = bp
+
+		local bg = Instance.new("BodyGyro")
+		bg.Name = "CartStanceOrientation"
+		bg.MaxTorque = C.OrientationMaxTorque
+		bg.P = C.StanceGyroP
+		bg.D = C.StanceGyroD
+		bg.CFrame = root.CFrame
+		bg.Parent = root
+		self.stanceGyro = bg
+
+	local leftPart = findPart(character, { "LeftHand", "Left Hand", "LeftArm", "Left Arm" }) or root
+	local rightPart = findPart(character, { "RightHand", "Right Hand", "RightArm", "Right Arm" }) or root
+	-- If an avatar exposes only one shared hand/part, use two distinct root
+	-- contacts rather than two constraints on the same attachment point.
+	if leftPart == rightPart then
+		leftPart = root
+		rightPart = root
+	end
+	self.hasHandGrips = leftPart ~= root and rightPart ~= root
+		local function makeHandAttachment(part: BasePart, side: string): Attachment
+			local att = Instance.new("Attachment")
+			att.Name = "CartHand" .. side
+			-- A root-only avatar still gets two distinct contacts. Without the
+			-- offset, both constraints fight over one identical root point.
+			att.CFrame = part == root and CFrame.new(side == "Left" and -0.65 or 0.65, 1, 0)
+				or CFrame.new()
+			att.Parent = part
+			table.insert(self.characterAttachments, att)
+			self.handAttachments[side] = att
+			return att
+		end
+		local leftAtt = makeHandAttachment(leftPart, "Left")
+		local rightAtt = makeHandAttachment(rightPart, "Right")
+
+		local function makeHandConstraint(side: string, handPart: BasePart, handAtt: Attachment, cartGrip: Attachment)
+			local position = Instance.new("AlignPosition")
+			position.Name = "CartHandPosition" .. side
+			position.Mode = Enum.PositionAlignmentMode.TwoAttachments
+			position.Attachment0 = handAtt
+			position.Attachment1 = cartGrip
+			position.ApplyAtCenterOfMass = false
+			position.MaxForce = C.HandMaxForce
+			position.Responsiveness = C.HandResponsiveness
+			-- The active equal/opposite push pair supplies propulsion. Keep the
+			-- contact constraint one-way so it cannot add a second cart force.
+			position.ReactionForceEnabled = false
+			position.Parent = handPart
+
+			local orientation = Instance.new("AlignOrientation")
+			orientation.Name = "CartHandOrientation" .. side
+			orientation.Mode = Enum.OrientationAlignmentMode.TwoAttachments
+			orientation.Attachment0 = handAtt
+			orientation.Attachment1 = cartGrip
+			orientation.MaxTorque = C.HandMaxTorque
+			orientation.Responsiveness = C.HandOrientationResponsiveness
+			orientation.RigidityEnabled = false
+			orientation.ReactionTorqueEnabled = false
+			orientation.Parent = handPart
+			self.handConstraints[side] = { position = position, orientation = orientation }
+		end
+		makeHandConstraint("Left", leftPart, leftAtt, self.cartHandGrips.left)
+		makeHandConstraint("Right", rightPart, rightAtt, self.cartHandGrips.right)
+		-- Both real-hand and root-fallback contacts use distance hysteresis.
+		local function makeForce(name: string, parent: BasePart, attachment: Attachment, atCenter: boolean): VectorForce
+			local force = Instance.new("VectorForce")
+			force.Name = name
+			force.Attachment0 = attachment
+			force.RelativeTo = Enum.ActuatorRelativeTo.Attachment0
+			force.ApplyAtCenterOfMass = atCenter
+			force.Force = Vector3.zero
+			force.Parent = parent
+			return force
+		end
+		self.forceLeft = makeForce("PlayerPushLeft", chassis, self.cartHandGrips.left, false)
+		self.forceRight = makeForce("PlayerPushRight", chassis, self.cartHandGrips.right, false)
+		self.reactionForce = makeForce("PlayerReaction", root, rootAtt, true)
+
 		self.savedAutoRotate = humanoid.AutoRotate
 		self.savedWalkSpeed = humanoid.WalkSpeed
+		self.savedPlatformStand = humanoid.PlatformStand
 		humanoid.AutoRotate = false
 		humanoid.WalkSpeed = 0
-		humanoid.PlatformStand = true -- WASD is ignored from here on
+		humanoid.PlatformStand = true
 		self.released = false
 		self.stuckTime = 0
+		self.gripGrace = 0.75
+		self.gripEngaged = true
 
-		-- ── animations ───────────────────────────────────────────────────────
-		-- Custom clips from CartConfig.Coupling.Animations win when set (the
-		-- slots existed since v0.6 but were never read); otherwise the
-		-- character's own Animate-script clips, then built-in fallbacks.
-		local rigKey = (humanoid.RigType == Enum.HumanoidRigType.R6) and "R6" or "R15"
-		local ids = ANIM[rigKey] or ANIM.R15
-		local cfgAnim = C.Animations or {}
-		local function pick(cfgId, animName, fallback)
-			if cfgId and cfgId ~= "" then
-				return cfgId
-			end
-			return charAnimId(character, animName) or fallback
-		end
-		local runId = pick(cfgAnim.PushLoop, "run", ids.run)
-		if runId == ids.run then
-			runId = charAnimId(character, "walk") or runId
-		end
-		local idleId = pick(cfgAnim.Idle, "idle", "")
-		local dangleId = pick(cfgAnim.HangIdle, "fall", ids.dangle)
-		local hangLId = pick(cfgAnim.HangTurnLeft, "fall", dangleId)
-		local hangRId = pick(cfgAnim.HangTurnRight, "fall", dangleId)
-		self.tracks.run = self:_loadTrack(humanoid, runId)
-		self.tracks.idle = idleId ~= "" and self:_loadTrack(humanoid, idleId) or nil
-		self.tracks.dangle = self:_loadTrack(humanoid, dangleId)
-		self.tracks.hangAccel = (cfgAnim.HangAccel and cfgAnim.HangAccel ~= "")
-			and self:_loadTrack(humanoid, cfgAnim.HangAccel) or nil
-		self.tracks.hangL = self:_loadTrack(humanoid, hangLId)
-		self.tracks.hangR = self:_loadTrack(humanoid, hangRId)
-		if not self.tracks.run then
-			warn("[CartCoupling] run animation failed to load for " .. rigKey)
-		end
-
+		self:_loadAnimations(character)
 		self.phase = "Push"
 		self:_applyPhase("Push", true)
-
 		self.diedConn = humanoid.Died:Connect(function()
 			self:_clearCharacter()
 		end)
 	end)
 end
 
--- ── Phases ───────────────────────────────────────────────────────────────────
 function CharacterCoupling:_applyPhase(phase: string, force: boolean)
 	if self.released then
-		return -- watchdog released: stay released until rebind
+		return
 	end
 	if phase == self.phase and not force then
 		return
 	end
 	self.phase = phase
-	local ap, ao, attach = self.alignPosition, self.alignOrientation, self.rootAttachment
 	local d = self.driveState
-
-	if phase == "Hang" then
-		if ap then
-			ap.Attachment1 = self.dangleAtt
-			ap.Responsiveness = C.HangResponsiveness
-			ap.MaxForce = C.HangMaxForce
+	local hanging = phase == "Hang"
+	local leftGrip = hanging and self.cartHandGrips.hangLeft or self.cartHandGrips.left
+	local rightGrip = hanging and self.cartHandGrips.hangRight or self.cartHandGrips.right
+	for side, grip in pairs({ Left = leftGrip, Right = rightGrip }) do
+		local constraint = self.handConstraints[side]
+		if constraint and grip then
+			constraint.position.Attachment1 = grip
+			constraint.orientation.Attachment1 = grip
 		end
-		if ao then
-			ao.Attachment1 = self.dangleAtt
-			ao.Responsiveness = C.HangOrientationResponsiveness
+		local force = side == "Left" and self.forceLeft or self.forceRight
+		if force and grip then
+			force.Attachment0 = grip
 		end
-		if attach then
-			attach.CFrame = CFrame.new(0, 0, -0.35) * CFrame.Angles(-C.HangPitchBack, 0, 0)
-		end
-		self:_play("dangle", 1.2)
-	else
-		if ap then
-			ap.Attachment1 = self.runAtt
-			ap.Responsiveness = C.PushResponsiveness
-			ap.MaxForce = C.PushMaxForce
-		end
-		if ao then
-			ao.Attachment1 = self.runAtt
-			ao.Responsiveness = C.PushOrientationResponsiveness
-		end
-		if attach then
-			attach.CFrame = CFrame.new(0, 0, -0.35)
-		end
-		self:_play("run", 0.8)
 	end
 
+	if self.stancePosition then
+		self.stancePosition.MaxForce = C.StanceMaxForce
+	end
+	if self.rootAttachment then
+		self.rootAttachment.CFrame = hanging
+			and CFrame.new(0, 0, -0.35) * CFrame.Angles(-C.HangPitchBack, 0, 0)
+		or CFrame.new(0, 0, -0.35)
+	end
 	if d then
 		d.couplePhase = phase
 	end
 end
 
--- ── Per frame ────────────────────────────────────────────────────────────────
+-- Called by CartDrive's physics heartbeat. The returned forces are applied at
+-- the two handle attachments; the avatar receives the opposite reaction.
+function CharacterCoupling:applyDrive(dt: number, input: any, context: any)
+	local chassis = self.cart and self.cart.PrimaryPart
+	if self.destroyed or self.released or not chassis or not self.root
+		or not self.forceLeft or not self.forceRight or not self.reactionForce then
+		return
+	end
+	dt = clamp(dt or 1 / 60, 1 / 240, 0.1)
+	context = context or {}
+	input = input or {}
+	local surfaceGrounded = context.grounded ~= false
+	local grounded = surfaceGrounded and self.gripEngaged
+	local speed = context.flatSpeed or context.speed or 0
+	local fwdSpeed = context.fwdSpeed or 0
+	local throttle = clamp(input.throttle or 0, 0, 1)
+	local brake = clamp(input.brake or 0, 0, 1)
+	local push = 0
+
+	if grounded then
+		if throttle > 0 and fwdSpeed < P.MaxSpeed then
+			local falloff = clamp((P.MaxSpeed - fwdSpeed) / math.max(P.PushSpeedFalloff, 0.01), 0, 1)
+			push += P.Accel * throttle * falloff
+		end
+		if brake > 0 then
+			if fwdSpeed > 1 then
+				push -= P.Brake * brake
+			elseif fwdSpeed > -P.ReverseMaxSpeed then
+				push -= P.Accel * 0.55 * brake
+			end
+		end
+		if context.drifting then
+			push *= 1 - P.DriftThrottleCut
+		end
+	end
+
+	local speedAuth = clamp(speed / P.SteerFullSpeed, P.SteerAuthFloor, 1)
+	local airMul = grounded and 1 or P.AirSteerMul
+	local driftMul = context.drifting and P.DriftSteerMul or 1
+	local dirSign = fwdSpeed < -2 and -1 or 1
+	local steeringInput = (input.steer or 0) * P.SteerRate * speedAuth * driftMul * dirSign * airMul
+	-- Damping is also applied through the hands. It opposes the measured yaw
+	-- rate; it never writes AssemblyAngularVelocity or a target heading.
+	local yawRate = context.yawRate
+	if type(yawRate) ~= "number" then
+		yawRate = chassis.AssemblyAngularVelocity:Dot(chassis.CFrame.UpVector)
+	end
+	local steerEffort = steeringInput + yawRate * P.SteerDamping
+	steerEffort = clamp(steerEffort, -P.SteerRate * 2, P.SteerRate * 2)
+	local differential = steerEffort * P.SteerForce
+	local leftAccel = push + differential
+	local rightAccel = push - differential
+
+	if not surfaceGrounded then
+		-- No propulsion in the air; a small differential effort still lets the
+		-- avatar shift their weight and steer through the existing grips.
+		leftAccel = differential
+		rightAccel = -differential
+	end
+	if not self.gripEngaged then
+		leftAccel = 0
+		rightAccel = 0
+	end
+
+	local mass = math.max(chassis.AssemblyMass, 1)
+	local forward = chassis.CFrame.LookVector
+	local leftForce = forward * (leftAccel * mass)
+	local rightForce = forward * (rightAccel * mass)
+	local function limitHandForce(force: Vector3): Vector3
+		if force.Magnitude > C.HandMaxForce then
+			return force.Unit * C.HandMaxForce
+		end
+		return force
+	end
+	leftForce = limitHandForce(leftForce)
+	rightForce = limitHandForce(rightForce)
+	local reaction = -(leftForce + rightForce)
+	-- Cap the pair as a pair. Clamping only the avatar reaction would break the
+	-- equal/opposite invariant when both handles are near their individual caps.
+	if reaction.Magnitude > C.ReactionMaxForce then
+		local scale = C.ReactionMaxForce / reaction.Magnitude
+		leftForce = leftForce * scale
+		rightForce = rightForce * scale
+		reaction = reaction * scale
+	end
+	local chassisRotationInv = chassis.CFrame.Rotation:Inverse()
+	local leftRotationInv = self.forceLeft.Attachment0
+		and self.forceLeft.Attachment0.WorldCFrame.Rotation:Inverse() or chassisRotationInv
+	local rightRotationInv = self.forceRight.Attachment0
+		and self.forceRight.Attachment0.WorldCFrame.Rotation:Inverse() or chassisRotationInv
+	self.forceLeft.Force = leftRotationInv * leftForce
+	self.forceRight.Force = rightRotationInv * rightForce
+
+	if self.rootAttachment then
+		self.reactionForce.Force = self.rootAttachment.WorldCFrame.Rotation:Inverse() * reaction
+	else
+		self.reactionForce.Force = Vector3.zero
+	end
+
+	local d = self.driveState
+	if d then
+		d.pushAccel = grounded and push or 0
+		d.pushEffort = grounded and math.clamp(math.abs(push) / P.Accel, 0, 1) or 0
+		d.steerEffort = steerEffort
+		d.gripEngaged = self.gripEngaged
+	end
+end
+
+function CharacterCoupling:_release()
+	if self.released then
+		return
+	end
+	self.released = true
+	self.gripEngaged = false
+	for _, force in ipairs({ self.forceLeft, self.forceRight, self.reactionForce }) do
+		if force then
+			force.Force = Vector3.zero
+		end
+	end
+	if self.stancePosition then
+		self.stancePosition.MaxForce = 0
+	end
+	if self.stanceGyro then
+		self.stanceGyro.MaxTorque = 0
+	end
+	for _, constraint in pairs(self.handConstraints) do
+		constraint.position.MaxForce = 0
+		constraint.orientation.MaxTorque = 0
+	end
+	if self.humanoid and self.humanoid.Parent then
+		self.humanoid.PlatformStand = self.savedPlatformStand ~= nil and self.savedPlatformStand or false
+		self.humanoid.WalkSpeed = self.savedWalkSpeed or 16
+		if self.savedAutoRotate ~= nil then
+			self.humanoid.AutoRotate = self.savedAutoRotate
+		end
+	end
+	for _, track in pairs(self.tracks) do
+		pcall(function()
+			track:Stop(0.1)
+		end)
+	end
+	self.currentTrack = nil
+	if self.driveState then
+		self.driveState.couplePhase = "released"
+		self.driveState.animationState = "released"
+		self.driveState.gripEngaged = false
+	end
+end
+
 function CharacterCoupling:_step(dt: number)
 	if self.released or self.destroyed then
 		return
@@ -5053,98 +5156,165 @@ function CharacterCoupling:_step(dt: number)
 	if humanoid.Health <= 0 then
 		return
 	end
-
+	dt = clamp(dt or 1 / 60, 1 / 240, 0.1)
 	local d = self.driveState or {}
-	local speed = d.speed or 0
-
-	-- landing absorb: on touchdown from a real fall, dip the root attachment
-	-- for a few frames (procedural crouch under the real clips)
+	local speed = d.flatSpeed or d.speed or 0
 	local groundedNow = d.grounded ~= false
-	if groundedNow and not self.prevGrounded then
-		local fallV = math.abs(d.vy or 0)
-		if fallV > 24 then
-			self.landDip = math.clamp(fallV / 110, 0.15, 1)
-		end
+
+	if groundedNow and not self.prevGrounded and math.abs(d.vy or 0) > 24 then
+		self.landDip = clamp(math.abs(d.vy) / 110, 0.15, 1)
 	end
 	self.prevGrounded = groundedNow
-	self.landDip = self.landDip * math.exp(-6 * dt)
+	self.landDip *= math.exp(-6 * dt)
 	local dipOffset = CFrame.new(0, -0.2 * self.landDip, -0.35)
 	local dipPitch = CFrame.Angles(0.28 * self.landDip, 0, 0)
 
-	-- phase switch with hysteresis
-	if self.phase == "Push" and speed > HANG_ON_SPEED then
-		self:_applyPhase("Hang", false)
-	elseif self.phase == "Hang" and speed < HANG_OFF_SPEED then
+	-- Measure both hand contacts. A short grace period lets the constraints
+	-- pull a newly spawned avatar into position before drive effort is allowed.
+	if self.gripGrace > 0 then
+		self.gripGrace = math.max(0, self.gripGrace - dt)
+	end
+	local function handDistance(att: Attachment?, grip: Attachment?): number
+		if not att or not grip or not att.Parent or not grip.Parent then
+			return math.huge
+		end
+		local handPart = att.Parent :: BasePart
+		local cartPart = grip.Parent :: BasePart
+		local handWorld = handPart.CFrame * att.Position
+		local gripWorld = cartPart.CFrame * grip.Position
+		return (handWorld - gripWorld).Magnitude
+	end
+	local activeLeftGrip = self.phase == "Hang" and self.cartHandGrips.hangLeft or self.cartHandGrips.left
+	local activeRightGrip = self.phase == "Hang" and self.cartHandGrips.hangRight or self.cartHandGrips.right
+	self.leftDistance = handDistance(self.handAttachments.Left, activeLeftGrip)
+	self.rightDistance = handDistance(self.handAttachments.Right, activeRightGrip)
+	if self.hasHandGrips then
+		if self.gripGrace <= 0 then
+			if self.gripEngaged and (self.leftDistance > C.GripBreakDistance or self.rightDistance > C.GripBreakDistance) then
+				self.gripEngaged = false
+			elseif not self.gripEngaged and self.leftDistance < C.GripReattachDistance and self.rightDistance < C.GripReattachDistance then
+				self.gripEngaged = true
+			end
+		end
+	else
+		-- Root-only fallback contacts use the same distance hysteresis as hands.
+		if self.gripGrace <= 0 then
+			if self.gripEngaged and (self.leftDistance > C.GripBreakDistance or self.rightDistance > C.GripBreakDistance) then
+				self.gripEngaged = false
+			elseif not self.gripEngaged and self.leftDistance < C.GripReattachDistance and self.rightDistance < C.GripReattachDistance then
+				self.gripEngaged = true
+			end
+		end
+	end
+	if d then
+		d.gripLeft = self.leftDistance == math.huge and 0 or self.leftDistance
+		d.gripRight = self.rightDistance == math.huge and 0 or self.rightDistance
+		d.gripEngaged = self.gripEngaged
+	end
+
+	if self.gripEngaged and (not groundedNow or speed > HANG_ON_SPEED) then
+		if self.phase ~= "Hang" then
+			self:_applyPhase("Hang", false)
+		end
+	elseif self.phase == "Hang" and groundedNow and speed < HANG_OFF_SPEED then
 		self:_applyPhase("Push", false)
 	end
 
+	local animationKey: string? = "run"
+	local animationSpeed = clamp(speed / C.RunSpeedReference, 0.35, 2.4)
+	local lean = 0
+	local roll = 0
 	if self.phase == "Hang" then
-		-- bank into the slide so he whips through corners
-		local swing = math.clamp(-(d.slip or 0) * C.HangRollSwing, -0.7, 0.7)
+		animationKey = "dangle"
+		animationSpeed = clamp(speed / C.HangAnimationSpeed, 0.8, 1.8)
+		if (d.steer or 0) > 0.18 and self.tracks.hangR then
+			animationKey = "hangR"
+		elseif (d.steer or 0) < -0.18 and self.tracks.hangL then
+			animationKey = "hangL"
+		elseif (d.throttle or 0) > 0.4 and self.tracks.hangAccel then
+			animationKey = "hangAccel"
+		end
+		local swing = clamp(-(d.slip or 0) * C.HangRollSwing, -0.7, 0.7)
 		self.rootAttachment.CFrame = dipOffset
 			* CFrame.Angles(-(C.HangPitchBack - 0.12) + 0.28 * self.landDip, 0, swing)
-		-- clip choice: straight-line accel clip, else lean into the turn side
-		local hangKey = "dangle"
-		if (d.slip or 0) > 0.12 and self.tracks.hangR then
-			hangKey = "hangR"
-		elseif (d.slip or 0) < -0.12 and self.tracks.hangL then
-			hangKey = "hangL"
-		elseif (d.throttle or 0) > 0.4 and self.tracks.hangAccel then
-			hangKey = "hangAccel"
-		end
-		self:_play(hangKey, math.clamp(speed / 45, 0.8, 1.8))
-	else
-		if speed < 2.5 and (d.throttle or 0) < 0.05 and self.tracks.idle then
-			-- standing at the handle instead of running on the spot
-			self:_play("idle", 1)
+	elseif (d.brake or 0) > 0.15 and speed > 2.5 then
+		animationKey = self.tracks.brace and "brace" or (self.tracks.idle and "idle" or "run")
+		animationSpeed = self.tracks.brace and 1 or clamp(speed / C.RunSpeedReference, 0.25, 1.2)
+		lean = -0.14 * (d.brake or 0)
+		roll = clamp(-(d.slip or 0) * C.PushRollGain, -C.PushRollMax, C.PushRollMax)
+	elseif math.abs(d.steer or 0) > 0.15 and speed > 2.5 then
+		if (d.steer or 0) > 0 and self.tracks.pushR then
+			animationKey = "pushR"
+		elseif (d.steer or 0) < 0 and self.tracks.pushL then
+			animationKey = "pushL"
 		else
-			-- run cycle speed follows the real speed, so the legs do not skate
-			self:_play("run", math.clamp(speed / 15, 0.5, 2.4))
+			animationKey = "run"
 		end
-
-		-- lean INTO the push when throttling, brace back under braking, roll
-		-- with the corner: the extra "animations" done with the constraint's
-		-- own orientation instead of an asset.
-		local lean = math.clamp((d.throttle or 0) * C.PushLeanMax, 0, C.PushLeanMax)
-			- math.clamp((d.brake or 0) * 0.14, 0, 0.14)
-		local roll = math.clamp(-(d.slip or 0) * C.PushRollGain, -C.PushRollMax, C.PushRollMax)
+		animationSpeed = clamp(speed / C.RunSpeedReference, 0.4, 2.0)
+		roll = clamp(-(d.steer or 0) * 0.12 - (d.slip or 0) * C.PushRollGain, -C.PushRollMax, C.PushRollMax)
+		lean = (d.throttle or 0) * C.PushLeanMax
+	elseif speed < 2.5 and (d.throttle or 0) < 0.05 then
+		animationKey = self.tracks.idle and "idle" or nil
+		animationSpeed = 1
+	else
+		animationKey = "run"
+		animationSpeed = clamp(speed / C.RunSpeedReference, 0.35, 2.4)
+		lean = (d.throttle or 0) * C.PushLeanMax
+		roll = clamp(-(d.slip or 0) * C.PushRollGain, -C.PushRollMax, C.PushRollMax)
+	end
+	if self.phase ~= "Hang" then
 		self.rootAttachment.CFrame = dipOffset * dipPitch * CFrame.Angles(-lean, 0, roll)
 	end
 
-	-- ── watchdog: never leave the player behind, never freeze them ───────────
-	local target = (self.phase == "Hang") and self.dangleAtt or self.runAtt
-	if target and target.Parent then
-		local gripWorld = (target.Parent :: BasePart).CFrame * target.Position
-		local distance = (root.Position - gripWorld).Magnitude
+	local chassis = self.cart and self.cart.PrimaryPart
+	local target = self.phase == "Hang" and self.dangleAtt or self.runAtt
+	local targetPart = target and target.Parent and (target.Parent :: BasePart) or nil
+
+	-- Update the avatar-only stance target. There is deliberately no attachment
+	-- from this target to the cart and no force applied to the chassis here.
+	if self.stancePosition and self.stanceGyro and chassis and targetPart and target then
+		local stanceTarget = targetPart.CFrame
+			* (target.Position + Vector3.new(0, 0, 0.35))
+		local stanceCF = CFrame.new(stanceTarget, stanceTarget + chassis.CFrame.LookVector)
+		if self.phase == "Hang" then
+			stanceCF *= CFrame.Angles(-C.HangPitchBack * 0.35, 0, 0)
+		else
+			stanceCF *= CFrame.Angles(-lean * 0.35, 0, roll * 0.35)
+		end
+		self.stancePosition.Position = stanceTarget
+		self.stanceGyro.CFrame = stanceCF
+	end
+	-- A broken contact must not keep a full-speed run cycle playing. Fall back
+	-- to idle/brace presentation until both hands reattach.
+	if not self.gripEngaged then
+		animationKey = self.tracks.idle and "idle" or nil
+		animationSpeed = 0.5
+	end
+	self.animationState = animationKey or "idle"
+	if d then
+		d.animationState = self.animationState
+		d.animationSpeed = animationSpeed
+	end
+	self:_play(animationKey, animationSpeed)
+
+	-- Watchdog: release only after a sustained loss of contact, never freeze the
+	-- player in place. Reset can explicitly re-engage the coupling. Measure the
+	-- active hand pair, including the root-only fallback attachments.
+	local activeLeft = self.phase == "Hang" and self.cartHandGrips.hangLeft or self.cartHandGrips.left
+	local activeRight = self.phase == "Hang" and self.cartHandGrips.hangRight or self.cartHandGrips.right
+	if activeLeft and activeRight and self.handAttachments.Left and self.handAttachments.Right then
+		local leftWorld = activeLeft.Parent.CFrame * activeLeft.Position
+		local rightWorld = activeRight.Parent.CFrame * activeRight.Position
+		local contactMidpoint = (leftWorld + rightWorld) * 0.5
+		local distance = (root.Position - contactMidpoint).Magnitude
 		if d then
 			d.coupleDistance = distance
 		end
-		if speed > STUCK_SPEED and distance > STUCK_DISTANCE then
-			self.stuckTime = self.stuckTime + dt
-			if self.stuckTime > C.StuckTime and not self.released then
-				self.released = true
-				warn(string.format(
-					"[CartCoupling] character is %.0f studs behind at %.0f studs/s - releasing the coupling",
-					distance, speed))
-				if self.alignPosition then
-					self.alignPosition.MaxForce = 0
-				end
-				if self.alignOrientation then
-					self.alignOrientation.MaxTorque = 0
-				end
-				humanoid.PlatformStand = false
-				humanoid.WalkSpeed = self.savedWalkSpeed or 16
-				if self.savedAutoRotate ~= nil then
-					humanoid.AutoRotate = self.savedAutoRotate
-				end
-				for _, track in pairs(self.tracks) do
-					pcall(function()
-						track:Stop(0.1)
-					end)
-				end
-				if d then
-					d.couplePhase = "released"
-				end
+		if speed > C.StuckSpeed and distance > C.StuckDistance then
+			self.stuckTime += dt
+			if self.stuckTime > C.StuckTime then
+				warn(string.format("[CartCoupling] grip lost at %.0f studs/s; releasing", speed))
+				self:_release()
 			end
 		else
 			self.stuckTime = 0
@@ -5152,8 +5322,46 @@ function CharacterCoupling:_step(dt: number)
 	end
 end
 
+function CharacterCoupling:reset()
+	if self.destroyed or not self.root or not self.runAtt or not self.cart then
+		return
+	end
+	local chassis = self.cart.PrimaryPart
+	if not chassis then
+		return
+	end
+	self.released = false
+	self.gripEngaged = true
+	self.gripGrace = 0.75
+	self.stuckTime = 0
+	if self.stancePosition then
+		self.stancePosition.MaxForce = C.StanceMaxForce
+	end
+	if self.stanceGyro then
+		self.stanceGyro.MaxTorque = C.OrientationMaxTorque
+	end
+	for _, constraint in pairs(self.handConstraints) do
+		constraint.position.MaxForce = C.HandMaxForce
+		constraint.orientation.MaxTorque = C.HandMaxTorque
+	end
+	if self.humanoid and self.humanoid.Parent then
+		self.humanoid.PlatformStand = true
+		self.humanoid.WalkSpeed = 0
+		self.humanoid.AutoRotate = false
+	end
+	local targetPart = self.runAtt.Parent :: BasePart
+	local target = targetPart.CFrame * self.runAtt.Position
+	self.root.AssemblyLinearVelocity = Vector3.zero
+	self.root.AssemblyAngularVelocity = Vector3.zero
+	if self.player.Character then
+		self.player.Character:PivotTo(CFrame.new(target, target + chassis.CFrame.LookVector))
+	end
+	self:_applyPhase("Push", true)
+end
+
 function CharacterCoupling:destroy()
 	self.destroyed = true
+	self.bindingId += 1
 	for _, c in ipairs(self.conns) do
 		c:Disconnect()
 	end
@@ -5187,9 +5395,6 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local CartConfig = require(ReplicatedStorage:WaitForChild("CartGame"):WaitForChild("CartConfig"))
 local DriveState = require(script.Parent:WaitForChild("DriveState"))
-if not CartConfig.Debug then
-	return
-end
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -5206,7 +5411,7 @@ label.BackgroundTransparency = 0.35
 label.BackgroundColor3 = Color3.fromRGB(12, 14, 18)
 label.BorderSizePixel = 0
 label.Position = UDim2.new(0, 12, 0, 12)
-label.Size = UDim2.new(0, 240, 0, 150)
+label.Size = UDim2.new(0, 280, 0, 190)
 label.Font = Enum.Font.Code
 label.TextSize = 15
 label.TextColor3 = Color3.fromRGB(120, 255, 190)
@@ -5215,7 +5420,9 @@ label.TextYAlignment = Enum.TextYAlignment.Top
 label.Text = ""
 label.Parent = gui
 
-local visible = true
+-- The config chooses the default; F3 remains available to players and tuners.
+local visible = CartConfig.Debug
+label.Visible = visible
 UserInputService.InputBegan:Connect(function(inputObj, processed)
 	if processed then
 		return
@@ -5242,17 +5449,22 @@ RunService.RenderStepped:Connect(function()
 		grip = P.GripLatAir
 	end
 	label.Text = string.format(
-		"SPD    %5.1f / %d\nSLIP   %5.2f rad\nDRIFT  %s\nGRIP   %.1f\nGROUND %s\nPHASE  %s\nTHROT  %.2f  STEER %.2f\nCOUPLE %s  %.1f studs",
+		"SPD    %5.1f / %d  YAW %5.2f\nSLIP   %5.2f rad  DRIFT %s\nGRIP   %.1f  GROUND %s\nPHASE  %s  CONTACT %s\nHANDS  L %.1f  R %.1f\nPUSH   %.2f  STEER %.2f\nANIM   %s  x%.2f\nCOUPLE %.1f studs",
 		d.speed or 0,
 		P.MaxSpeed,
+		d.yawRate or 0,
 		d.slip or 0,
 		tostring(d.drifting),
 		grip,
 		tostring(d.grounded),
-		d.hang and "HANG" or "PUSH",
-		d.throttle or 0,
-		d.steer or 0,
 		tostring(d.couplePhase or "?"),
+		d.gripEngaged and "YES" or "NO",
+		d.gripLeft or 0,
+		d.gripRight or 0,
+		d.pushEffort or 0,
+		d.steer or 0,
+		tostring(d.animationState or "?"),
+		d.animationSpeed or 0,
 		d.coupleDistance or 0
 	)
 end)
@@ -5467,41 +5679,6 @@ meterFill.BackgroundColor3 = ACCENT
 meterFill.BorderSizePixel = 0
 meterFill.Parent = meterBg
 
--- ── Boost heat bar ──────────────────────────────────────────────────────────
-local heatBg = Instance.new("Frame")
-heatBg.Name = "HeatMeterBg"
-heatBg.AnchorPoint = Vector2.new(0.5, 0)
-heatBg.Position = UDim2.new(0.5, 0, 0, 134)
-heatBg.Size = UDim2.new(0, 240, 0, 6)
-heatBg.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-heatBg.BackgroundTransparency = 0.55
-heatBg.BorderSizePixel = 0
-heatBg.Visible = false
-heatBg.Parent = gui
-local heatCorner = Instance.new("UICorner")
-heatCorner.CornerRadius = UDim.new(1, 0)
-heatCorner.Parent = heatBg
-
-local heatFill = Instance.new("Frame")
-heatFill.Name = "Fill"
-heatFill.Size = UDim2.new(0, 0, 1, 0)
-heatFill.BackgroundColor3 = Color3.fromRGB(80, 190, 255)
-heatFill.BorderSizePixel = 0
-heatFill.Parent = heatBg
-
-local boostLabel = Instance.new("TextLabel")
-boostLabel.Name = "BoostLabel"
-boostLabel.AnchorPoint = Vector2.new(0.5, 0)
-boostLabel.Position = UDim2.new(0.5, 0, 0, 142)
-boostLabel.Size = UDim2.new(0, 240, 0, 16)
-boostLabel.BackgroundTransparency = 1
-boostLabel.Font = Enum.Font.GothamBold
-boostLabel.TextSize = 12
-boostLabel.TextColor3 = Color3.fromRGB(80, 190, 255)
-boostLabel.Text = ""
-boostLabel.Visible = false
-boostLabel.Parent = gui
-
 -- ── Popups ───────────────────────────────────────────────────────────────────
 local popupLayer = Instance.new("Frame")
 popupLayer.Name = "Popups"
@@ -5547,18 +5724,15 @@ hint.Font = Enum.Font.GothamMedium
 hint.TextSize = 15
 hint.TextColor3 = DIM
 hint.TextXAlignment = Enum.TextXAlignment.Left
-hint.Text = "W push  ·  A D steer  ·  SHIFT drift  ·  E boost  ·  R reset  ·  G theme  ·  T shake  ·  M mute"
+hint.Text = "W push  ·  A D steer  ·  SHIFT drift  ·  R reset  ·  G theme  ·  T shake  ·  M mute"
 hint.Parent = gui
 
 -- ── session toggles: T camera shake, G cart theme (v0.7) ───────────────────
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 local metaRemoteHud = nil
-task.spawn(function()
-	metaRemoteHud = ReplicatedStorage:WaitForChild("CartMeta", 15)
-end)
 
-local THEME_CYCLE = { "Neon", "MallCop", "Classic" }
+local themeRevisions = {}
 local function applyThemeLocal(cart, themeName)
 	local palettes = CartConfig.Rig.Themes or {}
 	local current = cart:GetAttribute("Theme") or "Classic"
@@ -5569,16 +5743,66 @@ local function applyThemeLocal(cart, themeName)
 	end
 	for _, d in ipairs(cart:GetDescendants()) do
 		if d:IsA("BasePart") then
-			for key, sourceColor in pairs(source) do
-				if d.Color == sourceColor and target[key] then
-					d.Color = target[key]
+			local paletteKey = nil
+			for key, color in pairs(source) do
+				if d.Color == color then
+					paletteKey = key
 					break
 				end
 			end
+			if not paletteKey then
+				-- The attribute can lag a rapid local theme change. Recognize
+				-- the actual old palette instead of leaving parts half-recolored.
+				for _name, palette in pairs(palettes) do
+					for key, color in pairs(palette) do
+						if d.Color == color then
+							paletteKey = key
+							break
+						end
+					end
+					if paletteKey then
+						break
+					end
+				end
+			end
+			if paletteKey and target[paletteKey] then
+				d.Color = target[paletteKey]
+			end
 		end
 	end
-	cart:SetAttribute("Theme", themeName)
+	-- Theme is server-authoritative; the server's attribute replicates separately.
 end
+
+task.spawn(function()
+	metaRemoteHud = ReplicatedStorage:WaitForChild("CartMeta", 15)
+	if not metaRemoteHud then
+		return
+	end
+	metaRemoteHud.OnClientEvent:Connect(function(payload)
+		if type(payload) ~= "table" or payload.kind ~= "themeApplied"
+			or type(payload.ownerUserId) ~= "number" or type(payload.theme) ~= "string"
+			or type(payload.revision) ~= "number" then
+			return
+		end
+		local ownerId = payload.ownerUserId
+		local revision = payload.revision
+		if revision <= (themeRevisions[ownerId] or 0) then
+			return
+		end
+		local carts = workspace:FindFirstChild("Carts")
+		if not carts then
+			return
+		end
+		for _, cart in ipairs(carts:GetChildren()) do
+			if cart:IsA("Model") and cart:GetAttribute("OwnerUserId") == ownerId then
+				themeRevisions[ownerId] = revision
+				applyThemeLocal(cart, payload.theme)
+				spawnPopup("THEME " .. string.upper(payload.theme))
+				break
+			end
+		end
+	end)
+end)
 
 UserInputService.InputBegan:Connect(function(inputObj, processed)
 	if processed then
@@ -5592,18 +5816,9 @@ UserInputService.InputBegan:Connect(function(inputObj, processed)
 		end
 	elseif inputObj.KeyCode == CartConfig.Features.ThemeKey then
 		if d and d.cart then
-			local current = d.cart:GetAttribute("Theme") or "Classic"
-			local idx = 0
-			for i, name in ipairs(THEME_CYCLE) do
-				if name == current then
-					idx = i
-				end
-			end
-			local nextTheme = THEME_CYCLE[(idx % #THEME_CYCLE) + 1]
-			applyThemeLocal(d.cart, nextTheme)
-			spawnPopup("THEME " .. string.upper(nextTheme))
-			if metaRemoteHud then
-				metaRemoteHud:FireServer({ kind = "theme", theme = nextTheme })
+			local remote = metaRemoteHud or ReplicatedStorage:FindFirstChild("CartMeta")
+			if remote then
+				remote:FireServer({ kind = "themeCycle" })
 			end
 		end
 	end
@@ -5674,30 +5889,6 @@ RunService.RenderStepped:Connect(function(dt)
 	meterFill.BackgroundColor3 = ACCENT:Lerp(Color3.fromRGB(255, 236, 120), fill)
 	meterBg.Visible = true
 
-	-- boost heat
-	if d.hasBoost then
-		heatBg.Visible = true
-		boostLabel.Visible = true
-		local heat = math.clamp((d.heat or 0) / 100, 0, 1)
-		heatFill.Size = UDim2.new(heat, 0, 1, 0)
-		if d.overheated then
-			heatFill.BackgroundColor3 = Color3.fromRGB(255, 70, 70)
-			boostLabel.Text = "OVERHEAT"
-			boostLabel.TextColor3 = Color3.fromRGB(255, 90, 90)
-		elseif d.boosting then
-			heatFill.BackgroundColor3 = Color3.fromRGB(255, 220, 120)
-			boostLabel.Text = "AFTERBURNER"
-			boostLabel.TextColor3 = Color3.fromRGB(255, 220, 120)
-		else
-			heatFill.BackgroundColor3 = Color3.fromRGB(80, 190, 255):Lerp(Color3.fromRGB(255, 130, 60), heat)
-			boostLabel.Text = "BOOST READY"
-			boostLabel.TextColor3 = Color3.fromRGB(120, 150, 180)
-		end
-	else
-		heatBg.Visible = false
-		boostLabel.Visible = false
-	end
-
 	-- popups
 	if d.popup and d.popup.id ~= lastPopupId then
 		lastPopupId = d.popup.id
@@ -5722,7 +5913,7 @@ end)
 	On-screen controls for phones/tablets, built entirely in code.
 
 	  left half   : steering joystick (x axis only)
-	  right side  : PUSH (throttle), BRAKE, DRIFT, BOOST
+	  right side  : PUSH (throttle), BRAKE, DRIFT
 	  top right   : RESET
 
 	It writes into the shared InputRelay module, which CartDrive reads — so the
@@ -5755,7 +5946,6 @@ local COL = {
 	ink = Color3.fromRGB(240, 244, 250),
 	accent = Color3.fromRGB(226, 58, 62),
 	drift = Color3.fromRGB(232, 150, 40),
-	boost = Color3.fromRGB(64, 172, 240),
 	muted = Color3.fromRGB(74, 80, 92),
 }
 local FONT = Enum.Font.GothamBold
@@ -5904,15 +6094,17 @@ local function makeButton(name, text, size, position, color): () -> boolean
 		end
 	end)
 
-	return function(): boolean
-		return heldBy ~= nil
-	end
+	return {
+		isHeld = function(): boolean
+			return heldBy ~= nil
+		end,
+		release = release,
+	}
 end
 
 local pushHeld = makeButton("Push", "PUSH", 116, UDim2.new(1, -26, 1, -26), COL.accent)
 local brakeHeld = makeButton("Brake", "BRAKE", 82, UDim2.new(1, -152, 1, -26), COL.muted)
 local driftHeld = makeButton("Drift", "DRIFT", 82, UDim2.new(1, -26, 1, -152), COL.drift)
-local boostHeld = makeButton("Boost", "BOOST", 68, UDim2.new(1, -26, 1, -244), COL.boost)
 
 -- RESET is a one-shot, so it gets its own small button
 do
@@ -5943,18 +6135,34 @@ do
 	end)
 end
 
+-- ── fail-safe release ───────────────────────────────────────────────────────
+-- Roblox does not reliably deliver InputEnded when a window loses focus or a
+-- touch is cancelled. Do not leave the last held control driving after that.
+local function clearTouchInput()
+	stickTouch = nil
+	stickKnob.Position = UDim2.new(0.5, 0, 0.5, 0)
+	pushHeld.release()
+	brakeHeld.release()
+	driftHeld.release()
+	InputRelay.steer = 0
+	InputRelay.throttle = 0
+	InputRelay.brake = 0
+	InputRelay.drift = false
+	InputRelay.active = false
+end
+
+UserInputService.WindowFocusReleased:Connect(clearTouchInput)
+
 -- ── pump the relay every frame ──────────────────────────────────────────────
 RunService.RenderStepped:Connect(function()
-	InputRelay.throttle = pushHeld() and pushStrength or 0
-	InputRelay.brake = brakeHeld() and 1 or 0
-	InputRelay.drift = driftHeld()
-	InputRelay.boost = boostHeld()
-	if InputRelay.throttle > 0 or InputRelay.brake > 0 or InputRelay.drift or InputRelay.boost then
-		InputRelay.active = true
-	end
+	InputRelay.throttle = pushHeld.isHeld() and pushStrength or 0
+	InputRelay.brake = brakeHeld.isHeld() and 1 or 0
+	InputRelay.drift = driftHeld.isHeld()
 	if not stickTouch then
 		InputRelay.steer = 0
 	end
+	InputRelay.active = stickTouch ~= nil
+		or InputRelay.throttle > 0 or InputRelay.brake > 0 or InputRelay.drift
 end)
 ]]></string>
           </Properties>
@@ -6209,7 +6417,7 @@ end)
           <bool name="Anchored">true</bool>
           <token name="BottomSurface">0</token>
           <CoordinateFrame name="CFrame">
-            <X>-19</X>
+            <X>-55</X>
             <Y>9.0927</Y>
             <Z>-0.1068</Z>
             <R00>1</R00>
@@ -6239,7 +6447,7 @@ end)
           <bool name="Anchored">true</bool>
           <token name="BottomSurface">0</token>
           <CoordinateFrame name="CFrame">
-            <X>-19</X>
+            <X>-55</X>
             <Y>9.649</Y>
             <Z>0.118</Z>
             <R00>1</R00>
@@ -6271,7 +6479,7 @@ end)
           <bool name="Anchored">true</bool>
           <token name="BottomSurface">0</token>
           <CoordinateFrame name="CFrame">
-            <X>17</X>
+            <X>55</X>
             <Y>3.0023</Y>
             <Z>10.477</Z>
             <R00>1</R00>
@@ -6301,7 +6509,7 @@ end)
           <bool name="Anchored">true</bool>
           <token name="BottomSurface">0</token>
           <CoordinateFrame name="CFrame">
-            <X>17</X>
+            <X>55</X>
             <Y>3.5819</Y>
             <Z>10.6323</Z>
             <R00>1</R00>
@@ -6333,7 +6541,7 @@ end)
           <bool name="Anchored">true</bool>
           <token name="BottomSurface">0</token>
           <CoordinateFrame name="CFrame">
-            <X>-19</X>
+            <X>-55</X>
             <Y>7.0569</Y>
             <Z>-66.8569</Z>
             <R00>-1</R00>
@@ -6363,7 +6571,7 @@ end)
           <bool name="Anchored">true</bool>
           <token name="BottomSurface">0</token>
           <CoordinateFrame name="CFrame">
-            <X>-19</X>
+            <X>-55</X>
             <Y>7.6208</Y>
             <Z>-67.0621</Z>
             <R00>-1</R00>
@@ -6395,7 +6603,7 @@ end)
           <bool name="Anchored">true</bool>
           <token name="BottomSurface">0</token>
           <CoordinateFrame name="CFrame">
-            <X>17</X>
+            <X>55</X>
             <Y>2.4847</Y>
             <Z>-36.4089</Z>
             <R00>-1</R00>
@@ -6425,7 +6633,7 @@ end)
           <bool name="Anchored">true</bool>
           <token name="BottomSurface">0</token>
           <CoordinateFrame name="CFrame">
-            <X>17</X>
+            <X>55</X>
             <Y>3.0642</Y>
             <Z>-36.5642</Z>
             <R00>-1</R00>

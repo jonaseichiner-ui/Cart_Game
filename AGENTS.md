@@ -1,345 +1,276 @@
 # AGENTS.md — handover notes
 
-Everything an AI agent (or a new human) needs to work on this repository without
-re-deriving it. Written in English on purpose. If anything here disagrees with the code,
-**the code wins** — and then fix this file in the same commit.
+This file is the architecture handover for the cart game. If it disagrees with
+`src/`, the code wins; update this file in the same change.
 
----
-
-## 0. TL;DR
+## 0. Current shape
 
 | | |
 |---|---|
-| What | A Roblox place: a voxel shopping cart with drift physics, upgrades, VFX, scoring and a pusher who rides along. |
-| Engine | Roblox (Luau). R15, R6 and Rthro avatars all work. |
-| Deliverable | `CartGame.rbxlx` in the **repository root**. Open in Studio → Play. No plugins, no uploaded assets. |
-| Version | `CartConfig.Version` in `src/shared/CartConfig.luau` (currently `0.7.0`). |
-| Place contents | 231 parts, 17 scripts, 5 folders, ~433 KB. |
-| Source of truth | `src/`. `CartGame.rbxlx` is **generated** — never hand-edit it. |
-| Numbers | `src/shared/CartConfig.luau` only. No magic numbers elsewhere. |
-| Verify | `python3 tools/sim_check.py && python3 tools/coupling_check.py && python3 tools/build_place.py && python3 tools/verify_place.py` |
-| Images | **Not committed.** Renders are generated on demand into `docs/renders/` (git-ignored). |
+| Game | Roblox voxel shopping cart with force-based drift, scoring, cosmetic cargo, VFX, audio, and touch controls. |
+| Drive model | The avatar supplies propulsion and differential steering through two force-limited hand contacts. There is no engine, afterburner, thruster, or scripted steering yaw. |
+| Deliverable | `CartGame.rbxlx` in the repository root; open in Studio and press Play. |
+| Version | `CartConfig.Version` (`0.8.0`). |
+| Source of truth | `src/` plus `tools/arena_def.py` and `tools/rig_def.py`. Never hand-edit the generated place. |
+| Place structure | 231 static parts, 17 scripts, five folders at the last verified build. |
+| Validation | Python physics/static checks, a real Rojo build, and `luau-compile` for every embedded script. Studio playtest remains separate. |
+| Images | Generated on demand into ignored `docs/renders/`; do not commit PNGs. |
 
----
+## 1. Binding design rules
 
-## 1. What the game is
-
-Player gets a shopping cart. WASD drives the **cart**, not the character: the character is
-welded-together-with-springs to the handle and goes wherever the cart goes. Under
-34 studs/s he runs behind it; above that his feet leave the ground and he dangles off the
-back, whipping outward through corners. The arena is one 1024×1024 baseplate with two ramps
-and a 16-stud loop-the-loop. Upgrades: roof afterburner (heat + overheat lockout) and side
-drift thrusters. There is drift scoring, airtime scoring, camera shake, an audio bed, four
-paint palettes, touch controls and a light server-side anti-cheat.
-
-The user's requirements that shaped it (still binding):
-
-- Push-style: character pushes from behind, feet leave the ground at speed, flung out on turns.
-- Animations are **required**, not decorative.
-- Must stay expandable: everything new bolts onto the cart's named mount points.
-- Must be R15 compatible.
-- Compact arena: **1 big + 1 small ramp** (side by side) plus the loop. No ramp pack.
-- Cart must be visibly big (Scale 1.5), not a third of the player.
-- Smoke is white. **Trail is white/solid — never black, never striped.**
-- Cart palette is **Classic**. The Rusty palette must never be auto-applied.
-- Must stop and steer responsively at spawn. The pusher must actually travel with the cart.
-
----
+- The player pushes from behind. At speed the avatar enters the hang pose; turning
+  uses differential hand effort, not a target heading.
+- Animations are part of the presentation: use the avatar's own clips when available,
+  with procedural lean/brace/roll/landing poses as fallbacks.
+- Keep the cart expandable through its named `Mount_*` attachments.
+- R15 is required; hand discovery also handles R6, Rthro, and common custom names.
+- The arena has one big ramp, one small ramp, and one loop. Do not add a ramp pack.
+- Keep the default cart scale at 1.5 and the Classic palette as the default. Rusty
+  must not be auto-applied.
+- Smoke is white. The default trail is white and solid (`TrailStripes = 0`); never
+  introduce black banding or a striped default trail.
+- The cart must stop and steer responsively at spawn, and the pusher must travel
+  with it.
+- `Chassis` is the only colliding cart part. Scaling changes size, not mass.
+- The owner's client owns cart physics; the server only watches speed/teleports.
+- Do not commit generated images or hand-edit `CartGame.rbxlx`.
 
 ## 2. Golden rules
 
-**G1 — `src/` is the source of truth.** `CartGame.rbxlx` is a build artefact.
-`tools/build_place.py` regenerates it from `src/` + `tools/arena_def.py` through a throwaway
-`.build/` directory (deleted afterwards, git-ignored). Never edit the place by hand; the next
-build overwrites it.
+**G1 — Build from source.** `tools/build_place.py` combines `tools/arena_def.py`,
+the Rojo project, and `src/`; its temporary `.build/` directory is removed after
+the build.
 
-**G2 — One config file.** Every tunable lives in `CartConfig.luau`. If you need a new number,
-add it there with a unit comment. `tools/rig_def.py` parses that file and the render tools
-**fail loudly** when a render drifts from the code.
+**G2 — One tuning file.** Put tunables in `src/shared/CartConfig.luau` with units.
+`tools/static_checks.py` checks removed keys and unknown config references;
+`tools/rig_def.py` checks renderer config parity.
 
-**G3 — The humanoid must never walk.** A humanoid calling `Move()`/walking into the coupling
-pushes the cart forever; the player can never stop. This was the v0.4 bug. The body is
-`PlatformStand = true` for the whole ride and is moved by constraints only. Do not "simplify"
-this back to humanoid walking, and do not disable the player's `PlayerModule` controls either
-(that risked freezing the player with no controls — v0.4.1).
+**G3 — No humanoid walking drive.** The coupling sets `PlatformStand = true` and
+zero walk speed while engaged. Constraints and explicit forces move the avatar;
+do not replace this with `Humanoid:Move()` or a vehicle seat.
 
-**G4 — The angles are computed, not eyeballed.** Every rotation in `CartRig`/`arena_def` comes
-from a formula; `verify_place.py` asserts the CFrame rotations are orthonormal and that the
-ramps sit flush on the ground.
+**G4 — One rigid cart.** Only `Chassis` collides and it reaches the ground. Visual
+basket/cargo/caster parts are massless and non-colliding.
 
-**G5 — Scaling never changes mass.** `Scale` multiplies sizes, and `Density` is divided by
-`Scale³` so mass stays ~26. Scaling the cart must not change how it drives.
+**G5 — Scale preserves mass.** `CartRig` divides density by `Scale³`; keep that
+relationship when changing dimensions.
 
-**G6 — Grips are pinned to the avatar, not to the cart.** `GripPush` sits at the world height
-of an R15 chest (3.15) and `GripHang` at 2.55; do **not** multiply these by `Scale`. On the
-client the character's own grip attachments are built at runtime from that character's
-measured standing height, which is what makes R6/Rthro work.
+**G6 — Hand contacts are the drive connection.** `GripLeft`/`GripRight` and their
+hang counterparts are attachments, not extra colliders. The active pair receives
+capped forces; the avatar receives the paired opposite reaction. A secondary
+avatar-only stance stabilizes the body, never the cart.
 
-**G7 — One collider.** `Chassis` is the only colliding part on the cart, and it must reach the
-ground (`ChassisSize.Y = 2 * RideHeight`). Otherwise gravity sinks the rig and buries the
-casters. Wheels are visual only (`Wheels.UseJoints = false` welds the casters).
+**G7 — Yaw is physical.** Do not write `driveState.yaw`, integrate steering into
+heading, or assign an all-axes `AlignOrientation.CFrame` target. `StabilityAnchor`
+aligns only the cart's local up axis to the measured ground normal.
 
-**G8 — Traffic is client-owned, server-watched.** The owner's client applies all forces and has
-network ownership of its cart. The server samples speed/teleports at 4 Hz
-(`CartConfig.Authority`) and writes `CheatFlags`; it never drives the cart.
+**G8 — Query filters are explicit.** Ground, zone, skid, and camera rays/overlaps
+must exclude the relevant cart or character; otherwise they can miss arena parts.
 
-**G9 — No images in the repo.** `tools/make_renders.py` and `tools/make_ui_shot.py` generate
-everything into `docs/renders/`, which is git-ignored. Do not commit PNGs; the definition of
-"what it looks like" is code.
+**G9 — Respect force coordinate spaces.** `VectorForce` is attachment-relative here.
+Build environment acceleration in the measured world basis, then convert the complete
+vector with `DriveAnchor.WorldCFrame.Rotation:Inverse()`; never mix world components
+with local X/Y/Z. Impact, bell, and theme notifications use server-replicated events.
 
----
-
-## 3. How to work here
+## 3. Commands
 
 ```bash
-# 1. compile every script (Luau, no Studio needed)
-for f in $(find src -name '*.luau'); do luau-compile --binary "$f" >/dev/null || echo "FAIL $f"; done
+# Fast checks (Python requirements only)
+python3 tools/sim_check.py         # 14 assertions
+python3 tools/coupling_check.py    # two-hand contact and force budgets
+python3 tools/static_checks.py     # mounts, config schema, drive invariants
 
-# 2. physics + coupling sims (pure Python, no Roblox)
-python3 tools/sim_check.py         # 15 assertions on the drive model
-python3 tools/coupling_check.py    # does the pusher stay on the cart?
-
-# 3. regenerate everything derived from src/
-python3 tools/make_ui_shot.py                          # -> docs/renders/touch_layout.png
-MPLCONFIGDIR=/tmp/mpl python3 tools/make_renders.py   # -> docs/renders/*.png (ignored)
-python3 tools/build_place.py                           # -> ./CartGame.rbxlx
-python3 tools/verify_place.py                          # parses + compiles the whole place
+# Derived assets and the real place
+python3 tools/make_ui_shot.py
+MPLCONFIGDIR=/tmp/mpl python3 tools/make_renders.py
+python3 tools/build_place.py
+python3 tools/verify_place.py
 ```
 
-Prerequisites: Python 3.9+ with `numpy`, `matplotlib`, `pillow`; `rojo` on `PATH` (or
-`/tmp/rojo/rojo`); `luau-compile` on `PATH` (or `LUAU_COMPILE=...`, or `/tmp/luaubin/luau-compile`).
+Prerequisites are Python 3.9+ with `numpy`, `matplotlib`, and `pillow`, Rojo 7.x,
+and `luau-compile`. `build_place.py` looks for `rojo` on `PATH` or `/tmp/rojo/rojo`.
+`verify_place.py` accepts `LUAU_COMPILE=...`; its fallback is `/tmp/luaubin/luau-compile`.
 
-**Green looks like:** `RESULT: all good` (sim), `verdict: the body stays on the handle`
-(coupling), `OK -> CartGame.rbxlx (~247 KB)`, and `checked CartGame.rbxlx: 109 parts, 17
-scripts, 5 folders … all checks passed` (verify, which also prints
-`compiled 17 scripts with luau-compile`).
+A green run includes `RESULT: all good`, `verdict: the hands stay on the handle`,
+`static checks passed`, `OK -> CartGame.rbxlx`, `compiled 17 scripts`, and
+`all checks passed`. The verifier also compares every embedded source file with
+`src/` and every static part transform/size with `tools/arena_def.py`.
 
-CI (`.github/workflows/ci.yml`) runs the same thing in two jobs: `sim` (Python only: sims,
-coupling, static checks) and `build` (downloads pinned Rojo 7.4.4 + Luau 0.640, builds,
-fails if the committed `CartGame.rbxlx` differs from a fresh build, verifies, uploads the place).
-Both sim scripts exit non-zero on failure. `verify_place.py` also fails (rather than skipping)
-when `luau-compile` is missing, unless `VERIFY_SKIP_COMPILE=1` is set explicitly.
-
----
+CI runs the fast checks and a pinned Rojo/Luau build. It fails if a fresh build
+differs from the committed place. Studio testing is still needed for animation
+feel, network ownership, and ramp/loop handling.
 
 ## 4. Runtime architecture
 
 ```
-Server                                          Client (per player)
-──────                                          ────────────────────
-CartServer.server.luau                          CartDrive.client.luau   ← the physics
- ├ optionally builds the arena                   ├ reads input (kb/gamepad/touch)
- ├ spawns one cart per player into               ├ applies 3 local forces + AlignOrientation
- │   workspace.Carts (CartRig.build)             ├ drift state machine, afterburner, thrusters
- ├ installs upgrades (CartUpgrades.installAll)   ├ owns _G.CartDriveState (debug mirror)
- ├ gives network ownership to that player        └ drives CharacterCoupling
- ├ places the character behind its own cart     CharacterCoupling.luau  ← the pusher
- └ 4 Hz anti-cheat sampling                        ├ PlatformStand + AlignPosition/Orientation
-ArenaBuilder.luau (arena parts on the server)      ├ runtime grips, run/dangle animations
-                                                   └ watchdog release
+Server                                      Client (owner)
+──────                                      ──────────────
+CartServer.server.luau                      CartDrive.client.luau
+ ├ optional simplified ArenaBuilder          ├ keyboard/gamepad/touch input
+ ├ spawns CartRig carts in workspace.Carts   ├ environment forces + ground probing
+ ├ installs cosmetic CartUpgrades            ├ primary-axis stability constraint
+ ├ gives network ownership                   ├ CharacterCoupling
+ ├ places avatar behind its cart             │  two hand constraints + capped forces
+ └ 4 Hz authority sampling                   └ publishes DriveState.state
 
-              CartVFXClient → CartVFX    (smoke, trail, dust)
-              CartAudio                  (rolling, screech, boom, whoosh)
-              ScoreHud / DebugHud        (drift+air score, F3 overlay)
-              TouchControls → InputRelay (phone UI, feeds CartDrive)
+CartVFXClient -> CartVFX / CartWheels
+CartAudio -> replicated beds + local feedback + CartMeta one-shot events
+ScoreHud / DebugHud / TouchControls -> InputRelay
 ```
 
-Object tree in the built place:
+The built place contains:
 
 ```
-ReplicatedStorage.CartGame.*        (7 shared modules)
+ReplicatedStorage.CartGame.*                 (7 shared modules)
 ServerScriptService.CartGame.{CartServer, ArenaBuilder}
-StarterPlayer.StarterPlayerScripts.CartGame.{CartDrive, CharacterCoupling, CartVFXClient,
-    CartAudio, ScoreHud, DebugHud, TouchControls, DriveState}
+StarterPlayer.StarterPlayerScripts.CartGame.* (8 client modules)
 Workspace.{Baseplate, SpawnLocation, Ramps, CartSpawns, Carts}
 ```
 
-Lifecycle: player joins → `CartServer` builds the cart at the next pad → `PivotTo` on the
-client puts the character behind it → `CartDrive` waits for `workspace.Carts.<cartNameFor(player)>`
-and starts → coupling binds on `CharacterAdded` → on death/leave the cart is cleaned up and
-controls are restored.
+Important interfaces are `CartRig.build(cframe, theme)`, `cart.PrimaryPart =
+Chassis`, the `GripPush`/`GripHang`/`GripLeft`/`GripRight`/hang/`Mount_*`/`Trail*`
+attachments, the ownership/spawn/scale attributes, and the `DriveState.state`
+table (also mirrored to `_G.CartDriveState` for debugging).
 
-**Interfaces not to break:** `CartRig.build(cframe, theme)` (Model), the `GripPush`/`GripHang`/
-`Mount_*`/`TrailL`/`TrailR` attachment names, `cart.PrimaryPart` = `Chassis`, the
-`OwnerUserId`/`OwnerName`/`SpawnSlot`/`CheatFlags`/`Scale` attributes, and the shape of the
-`DriveState.state` table (mirrored to `_G.CartDriveState` for debugging)
-(the HUDs read `speed/slip/drifting/grounded/hang/throttle/steer/couplePhase/coupleDistance`).
+## 5. Coupling and drive model
 
----
+`CharacterCoupling.luau` discovers left/right hand parts (including R6's
+`"Left Arm"` names), creates hand attachments and force-limited
+`AlignPosition`/`AlignOrientation` constraints, and creates two `VectorForce`
+instances on the active cart grips. Phase changes move both constraints and
+forces between push and hang grips.
 
-## 5. The coupling (the part that broke three times)
+- **Push:** average hand force drives forward/brake/reverse; their difference
+  produces yaw torque. Damping uses angular velocity around the chassis' local
+  up axis, so it remains meaningful on slopes.
+- **Hang:** above the configured speed threshold, or while airborne, the hands
+  use the lower/rear hang grips and the avatar swings procedurally.
+- **Contact hysteresis:** break at 4.5 studs and reattach at 2.5 by default.
+  A sustained root-distance watchdog releases the coupling instead of freezing
+  the player; reset explicitly re-engages it.
+- **Reaction:** each handle is capped at `HandMaxForce`; if the combined reaction
+  exceeds `ReactionMaxForce`, both handle forces are scaled together so the
+  avatar reaction remains equal and opposite.
+- **Animation:** own run/idle/fall clips are preferred, with optional configured
+  clips and procedural fallback poses. Lost grip falls back to idle/brace rather
+  than a full-speed run cycle.
 
-`src/client/CharacterCoupling.luau`. The character's `HumanoidRootPart` gets an `Attachment`
-plus `AlignPosition` + `AlignOrientation` (TwoAttachments mode) pointing at a runtime
-attachment on the chassis. `humanoid.PlatformStand = true` so nothing else can move the body.
+`tools/sim_check.py` is a reduced 2D model of these forces. It checks straight
+push, steering signs, drift slip, coasting, brake/reverse, airborne differential
+ effort, force caps, and the paired reaction invariant. It is not a Studio
+playtest.
 
-- **PUSH** (`speed < 34`): target = grip at chest height, `Responsiveness = 48`, run cycle at
-  `clamp(speed/15, 0.5, 2.4)`, body leans into the throttle, rolls with the slip.
-- **HANG** (`speed ≥ 34`, hysteresis 9 studs/s on the way down): target = grip 0.55·Scale lower
-  and further back, body pitched 58° back, orientation spring `7.5` so he swings wide.
-- Animations are the character's **own** `run`/`fall` ids, read out of its `Animate` script at
-  bind time (`charAnimId`), falling back to hard-coded R15/R6 ids. `AnimationPriority.Action`.
-- **Watchdog:** if the cart does >18 studs/s and the body is >14 studs behind for 1.5 s, the
-  coupling releases itself (forces zeroed, `PlatformStand = false`, `WalkSpeed = 16`) and warns.
-  A player can never be dragged or frozen.
-- Measured behaviour (`tools/coupling_check.py`): the chest never trails more than **1.7 studs**,
-  using **5 %** of its 260 k force budget. If you change `PushResponsiveness` /
-  `HangResponsiveness`, re-run that tool and update `README.md` + `CHANGELOG.md`.
+## 6. VFX, audio, and accessories
 
-Do not retry: humanoid walking, `Motor6D.Transform`-driven fake run cycles, disabling the
-player's controls, or welding the character rigidly (it kills the swing).
+`CartVFX.luau` creates smoke, sparks, rolling/braking/landing dust, speed lines,
+and a trail from replicated motion. The owner's `DriveState` supplies precise
+push, brake, ground, and contact signals. Skid marks expire and are destroyed
+when a cart is untracked.
 
----
+`CartAudio.client.luau` mixes rolling, drift, wind, landing, impact, bell, and
+score sounds. Server-created beds are adopted when available; local fallback
+sounds are cleaned up on rebind. Other clients drive those beds from replicated
+motion and receive impact/bell one-shots through `CartMeta`; the owner skips that
+remote mix to avoid duplicates. Focus loss clears latched input. Theme cycling is
+server-authoritative with revisioned `themeApplied` events. Audio IDs in
+`CartConfig.Audio` are stock placeholders and should be replaced with uploaded
+assets for a final public release.
 
-## 6. VFX rules
-
-`src/shared/CartVFX.luau` + `src/client/CartVFXClient.luau`.
-
-- Smoke: **white** (`SmokeColor = 0xFFFFFF`; the "hot caster" tint is 0xFFFCF5).
-- Trail: **white, one solid colour**, `TrailStripes = 0`. No black, no banding — this was an
-  explicit user correction against v0.5.0 and it must not come back.
-- Puffs are pixel-ish squares (`px`/`pxRange`/`pxSeq` helpers), radii ≤ ~0.25.
-- All colours and rates are in `CartConfig.VFX`; the emitters are created by `CartVFX.attach(model)`.
-
----
+`CartUpgrades.luau` installs only cosmetic cargo, a bumper guard, and handle
+gear. It has no propulsion or steering state. Cargo is server-installed and the
+`Cargo` attribute gates delivery scoring.
 
 ## 7. Arena
 
-`tools/arena_def.py` generates it, `ArenaBuilder.luau` builds it in-game (same layout).
-Baseplate 1024×20×1024; `SpawnLocation` 16×16 at `(0, 0.5, 78)`; six flat cart pads
-`(9, 0.12, 11)` spaced 17 studs apart; `BigRamp` 26×1.2×52 at x −19, 22°; `SmallRamp`
-15×1.2×28 at x 17, 15°; one loop at `(26, ·, −78)`, radius 8, width 15, thickness 0.8,
-48 slabs, φ from 3° to 357°, ~16 studs tall, entry drift 12 studs sideways.
+`tools/arena_def.py` is the source for the committed place. Its main launch lanes
+are:
 
-The loop's **inner surface is flush with the ground at the entry** (no lip) and needs
-~88 studs/s to clear — that is why the entry angle stays small (3°) and the approach is long.
-`verify_place.py` checks the lowest slab centre (−1.2…0.6), the top (~16.8) and the slab count.
+| Lane | X center | Width | Length | Pitch |
+|---|---:|---:|---:|---:|
+| BigRamp | -55 | 26 | 52 | 22° |
+| SmallRamp | +55 | 15 | 28 | 15° |
 
----
+The centers are 110 studs apart, leaving an 89.5-stud clear edge gap. Landing
+slopes use the same X centers. The place also contains the loop, BoostPads,
+surface zones, delivery pad, storefront, and perimeter dressing.
 
-## 8. Numbers that matter
+`src/server/ArenaBuilder.luau` is an optional simplified test playground with
+matching launch-lane centers/pitches. It is not a second source for the committed
+map; do not assume the two builders produce identical scenery.
+
+`verify_place.py` checks orthonormal CFrames, nondegenerate sizes, ramp grounding,
+loop continuity, source parity, and all part transforms/sizes against
+`arena_def.py`.
+
+## 8. Useful numbers
 
 | Thing | Value |
 |---|---|
-| `Rig.Scale` | 1.5 (whole cart; density ÷ Scale³ keeps mass ~26) |
-| Chassis collider | 1.6 × 1.24 × 2.3 rig units → **2.4 × 1.86 × 3.45** studs, at y ≈ 0.93 |
-| Cart height | 0.03 … 3.96 studs |
-| `GripPush` / `GripHang` | `(0, 3.15, 3.0)` / `(0, 2.55, 3.97)` (world, **not** scaled) |
-| `Mount_Handle` | `(0, 4.17, 2.1)` |
-| `Mount_Front` / `Mount_Left` / `Mount_Right` | `(0, 1.74, −2.34)` / `(−1.79, 2.27, 0)` / `(1.79, 2.27, 0)` |
-| `Mount_Top` / `Mount_Belt` | `(0, 3.76, 0)` / `(0, 1.59, 0)` |
-| `TrailL` / `TrailR` | `(∓1.5, 1.14, 1.62)` |
-| Top speed / accel / brake | 96 / 145 / 132 studs/s² |
-| Grip lateral (normal / drift / air) | 17 / 6.0 / 0.15 |
-| Steering | `SteerRate 1.75` rad/s, full authority at 34 studs/s, floor 0.45 |
-| Drift enter/exit slip | 0.30 / 0.12 rad, min speed 24 |
-| Afterburner | +95 accel, +26 cap, heat 34/s, cool 24/s, lockout 1.8 s |
-| Thrusters | 62 lateral, min slip 0.12, min speed 26 |
-| HANG threshold | 34 studs/s |
-| Authority | 4 Hz, 45 speed tolerance, 150 stud teleport, 3 strikes |
+| `Rig.Scale` | 1.5; density divided by Scale³ |
+| Chassis | 1.6 × 1.24 × 2.3 rig units (2.4 × 1.86 × 3.45 studs) |
+| Push falloff | 3 studs/s near `MaxSpeed` |
+| `MaxSpeed` / `Accel` / `Brake` | 96 / 145 / 132 |
+| Lateral grip normal / drift / air | 17 / 6.0 / 0.15 |
+| `SteerForce` / `SteerDamping` | 1.2 / 2.0 |
+| `SteerFullSpeed` | 34 |
+| Hand / reaction force caps | 24,000 / 30,000 |
+| Grip break / reattach | 4.5 / 2.5 studs |
+| Hang threshold | 34 studs/s |
+| Authority | 4 Hz, 45 speed tolerance, 150-stud teleport check, 3 strikes |
 
-Simulated results (don't regress them): top 94.0, cornering slip 5.9°, drift slip 21.3°,
-drift+thrusters 31.3°, afterburner peak 122.9, authority ceiling 167.
-
----
+Current reduced-model results: full push 93.0 studs/s; right input yaw -187.7°;
+drift-right yaw -253.4° with slip -11.1°; brake/reverse reaches -26.0 studs/s.
+The coupling scenarios have no releases and maximum contact lag about 0.62 studs.
 
 ## 9. File map
 
-### `src/shared/` (7 modules, on the server and every client)
+### `src/shared/`
 
-| File | Responsibility |
-|---|---|
-| `CartConfig.luau` | Every tunable: `Version`, `Features`, `Rig` (incl. `Scale`, themes), `Wheels`, `Physics`, `Upgrades`, `Authority`, `Scoring`, `VFX`, `Coupling`, `Arena`, `Audio`. |
-| `CartRig.luau` | Builds the cart Model from parts: basket wire grid, frame, handle, casters, the single `Chassis` collider, and all attachments (`GripPush`, `GripHang`, `Mount_*`, `TrailL/R`, `Thrust`). Applies `Scale` via `scaledSize`/`scaledCF` and `gripY`. |
-| `CartWheels.luau` | Spin + caster swivel (`AlignOrientation` per caster, `CasterSteerMax 0.62`). |
-| `CartUpgrades.luau` | `installAll(model)` builds the afterburner and thrusters on the mount points, and applies their forces (`applyForces`). |
-| `CartVFX.luau` | Smoke/trail/dust emitters, pixel-square helpers, palette from config. |
-| `CartMounts.luau` | Public API for adding your own mountable part: `addMount`, named attachment access, weld helpers. |
-| `InputRelay.luau` | Per-client mailbox so `TouchControls` can feed `CartDrive` (ModuleScripts are cached per client). |
+- `CartConfig.luau`: all tunables and feature flags.
+- `CartRig.luau`: cart parts, single collider, casters, and attachments.
+- `CartWheels.luau`: local caster spin/swivel and visual basket/cargo flex.
+- `CartUpgrades.luau`: cosmetic cargo/bumper/handle accessories only.
+- `CartVFX.luau`: speed/contact-driven emitters, trail, and skid cleanup.
+- `CartMounts.luau`: named mount API and welding helpers.
+- `InputRelay.luau`: per-client touch input mailbox.
 
 ### `src/server/`
 
-| File | Responsibility |
-|---|---|
-| `CartServer.server.luau` | Arena (optional), one cart per player, upgrades, network ownership, spawn placement behind the cart, fall-out reset, 4 Hz anti-cheat → `CheatFlags`. |
-| `ArenaBuilder.luau` | Builds baseplate/ramps/pads/loop in-game (same geometry as `tools/arena_def.py`). |
+- `CartServer.server.luau`: cart lifecycle, ownership, spawning, audio beds,
+  persistence, traffic props, fall reset, and light authority checks.
+- `ArenaBuilder.luau`: optional simplified generated playground.
 
 ### `src/client/`
 
-| File | Responsibility |
-|---|---|
-| `CartDrive.client.luau` | The physics: 3 local forces (thrust −Z, lateral grip +X, downforce −Y), `AlignOrientation` for yaw, drift state machine, upgrades, ground/air detection, reset, publishes `DriveState.state` (plus the `_G.CartDriveState` debug mirror). |
-| `CharacterCoupling.luau` | See §5. |
-| `CartVFXClient.client.luau` | Ticks the VFX from drive state (slip, speed, grounded). |
-| `CartAudio.client.luau` | Rolling/screech/boom/whoosh; `M` mutes. |
-| `ScoreHud.client.luau` | Drift chain + airtime score with combo multiplier. |
-| `DebugHud.client.luau` | F3 overlay: speed, slip, drift, grip, ground, phase, throttle/steer, coupling. |
-| `TouchControls.client.luau` | Phone UI (drawn at the coordinates `make_ui_shot.py` renders). |
-| `DriveState.luau` | Shared mailbox for the live drive-state table (CartDrive publishes; HUDs/audio read). |
+- `CartDrive.client.luau`: input, environment forces, ground/air state, stability,
+  scoring, reset, camera, and `DriveState` publication.
+- `CharacterCoupling.luau`: hand discovery, contact constraints, capped drive and
+  reaction forces, stance, animation, and watchdog.
+- `CartVFXClient.client.luau`: per-cart VFX/wheel tracking and cleanup.
+- `CartAudio.client.luau`: spatial bed adoption, owner mix, and remote CartMeta one-shots.
+- `ScoreHud.client.luau`: score, combo, slip, popups, and session toggles.
+- `DebugHud.client.luau`: F3-toggleable tuning readout.
+- `TouchControls.client.luau`: touch steering and push/brake/drift/reset UI.
+- `DriveState.luau`: shared live-state mailbox.
 
-### `tools/` (Python, all runnable without Studio)
+### `tools/`
 
-| File | Responsibility |
-|---|---|
-| `rig_def.py` | Reimplements `CartRig.luau`'s part list for the renderer; parses `CartConfig.luau` and reports drift; `THEMES`, `build_cart`, `build_afterburner`, `build_thrusters`. |
-| `arena_def.py` | The arena part list; `build()` is consumed by `build_place.py`. |
-| `geom.py` | Small software renderer: projection, Lambert shading, painter sort, contact shadows, `grid_image`. |
-| `make_renders.py` | 12 renders into `docs/renders/` (turnaround, hero, boosted, themes, VFX, scale, coupling, rig map, exploded, arena plan/3q, overview). |
-| `make_ui_shot.py` | The touch layout render. |
-| `sim_check.py` | 15 assertions on the drive model (top speed, turn direction, slip, coast-down, brake/reverse, steering reversal, thrusters, afterburner + lockout, authority headroom). Tunables are parsed from CartConfig.luau; the script exits non-zero on failure. |
-| `coupling_check.py` | Follow-spring simulation: trail per phase, force vs budget, watchdog margin. |
-| `build_place.py` | Writes arena JSON + a Rojo project into `.build/`, runs `rojo build` → `./CartGame.rbxlx`, deletes `.build/`. |
-| `verify_place.py` | Parses the `.rbxlx`: orthonormal CFrames, no NaNs/degenerate sizes, ramps flush, loop geometry, every script has source and **compiles** (fails if `luau-compile` is missing, unless `VERIFY_SKIP_COMPILE=1`). |
-| `static_checks.py` | Cross-file invariants: every `CartMounts` target resolves to a real mount, no double-prefixed mount names, no dead CartConfig keys, DriveState contract present. |
+- `sim_check.py`: 14 reduced drive/force assertions.
+- `coupling_check.py`: 240 Hz two-hand contact/reaction scenarios.
+- `static_checks.py`: mount, config-schema, attachment, and drive-invariant checks.
+- `rig_def.py` / `arena_def.py`: renderer and committed-place geometry definitions.
+- `build_place.py` / `verify_place.py`: real Rojo build and place verification.
+- `make_renders.py` / `make_ui_shot.py`: ignored visual previews.
 
----
+## 10. Recipes and known limits
 
-## 10. Recipes
-
-- **Tune the feel** → edit `CartConfig.Physics`, then `sim_check.py`, then `build_place.py`.
-- **Add an upgrade** → geometry in `CartUpgrades` on a `Mount_*` attachment, forces in
-  `applyForces`, numbers in `CartConfig.Upgrades`, mount capacity documented in `CartMounts`.
-- **Change the cart's look** → `CartRig.luau` (+ `tools/rig_def.py` to match), then
-  `make_renders.py` — it will complain if the two disagree.
-- **Change the arena** → `tools/arena_def.py` **and** `ArenaBuilder.luau`, then
-  `build_place.py` + `verify_place.py`.
-- **Add VFX** → `CartConfig.VFX` + `CartVFX.luau`; keep smoke/trail white.
-- **Change the coupling** → §5, then `coupling_check.py`, and update the numbers in
-  `README.md`/`CHANGELOG.md`.
-- **Release** → bump `CartConfig.Version`, add a `CHANGELOG.md` entry, run the whole chain,
-  commit, then build the single-file archive from the commit (no working-tree noise):
-  `git archive --format=zip -o CartGame-vX.Y.Z.zip HEAD` — it contains exactly the tracked
-  tree, so it can never contain stale images or `.git`.
-
----
-
-## 11. Known limitations / deliberately not done
-
-- **Audio IDs are placeholder** (the mix is complete: server-created roll/drift/boost/wind/
-  impact/bell beds spatialise for everyone; `CartAudio` adopts them). Drop in uploaded ids.
-- **Custom animation clips are wired but not shipped.** `CartConfig.Coupling.Animations`
-  wins when set, then the avatar's own run/idle/fall, then built-ins; push idles at rest,
-  braces under braking and dips on landing procedurally.
-- **Anti-cheat is light.** Speed/teleport sampling only; no raycast validation.
-- **Persistence is best-score + theme only** (DataStore `CartGameMeta_v1`, pcall-safe, plus
-  `leaderstats` Points/Best). No shop/economy yet; upgrades are still fitted at spawn.
-- **No mobile-specific tuning** beyond the touch layout.
-- Nothing has been playtested inside Roblox by the agent that wrote it — the physics is
-  verified by simulation, not by feels. If something feels wrong, say at which speed.
-
----
-
-## 12. Conventions and contributing
-
-Issues and pull requests are welcome. Three rules: `src/` is the source of truth (§2 G1–G2),
-run the chain before you commit (§3), and keep the language English in code, comments and docs.
-
-- Luau, `--!nonstrict`, **tabs**, one module per file, `local` everywhere, no globals except
-  the documented `_G.CartDriveState` debug mirror.
-- Client owns the driving; the server owns what it validates. New server behaviour goes in
-  `CartServer`, not in a client script.
-- Python: stdlib + `numpy`/`matplotlib`/`pillow`, `snake_case`, no frameworks, exit non-zero on
-  a failed check (CI depends on it).
-- Commits: imperative subject, one logical change. Update `CHANGELOG.md` for anything a player
-  can feel.
-- Language: code, comments and docs are **English**.
+- Tune handling in `CartConfig.Physics`, rerun both sims, then rebuild/verify.
+- Change cart geometry in `CartRig.luau` and mirror it in `tools/rig_def.py`.
+- Change committed arena geometry in `tools/arena_def.py`; do not treat the
+  optional `ArenaBuilder` as the same map.
+- Add cosmetic accessories through `CartUpgrades` and `CartMounts`, never through
+  a hidden propulsion force.
+- Replace placeholder audio IDs before release.
+- Anti-cheat is intentionally light; persistence stores best score and theme only.
+- No Studio playtest has been performed by the agent. Reduced Python checks do
+  not validate animation feel, network ownership, or ramp/loop behavior.

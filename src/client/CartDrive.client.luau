@@ -1,25 +1,18 @@
 --!nonstrict
 --[[
-	CartDrive  (v2 — LocalScript, runs only for the owner of the cart)
+	CartDrive  (LocalScript, runs only for the owner of the cart)
 
 	THE DRIVING MODEL
-	  input        -> throttle / brake / steer / drift
-	  forces       -> VectorForce in the cart's LOCAL space:
-	                    -Z  forward thrust + drag
-	                     X  lateral grip (this is what makes it slide / drift)
-	                     Y  downforce (keeps it planted over ramps)
-	  orientation  -> AlignOrientation whose target is built from a ground
-	                  raycast normal (so it sits flush on slopes) plus body-roll
-	                  and pitch lean. Its Responsiveness IS the drift feel:
-	                  low = the body lags the steering input = slide.
+	  input        -> avatar pushing / braking / steering / drift effort
+	  coupling     -> force-limited hand contacts and equal/opposite avatar reaction
+	  environment  -> lateral grip, rolling drag, downforce, and BoostPad zones
+	  orientation  -> ground-normal stabilization around the cart's actual heading
 
-	No Humanoid, no VehicleSeat, no wheel friction. One rigid body + 3 forces is
-	the most predictable way to get a shopping cart to drift.
+	The player is the actuator. CartDrive never integrates steering input into
+	cart yaw and never applies a separate propulsion force to the chassis.
 
-	NEW IN v2
-	  * drift / airtime scoring with a combo multiplier and floating popups
-	  * air steering, landing wobble, speed + impact camera shake
-	  * R to reset the cart, with a soft reset (keeps your score)
+	Preserved systems: drift/air scoring, surface zones, landing wobble, camera
+	shake, reset, and the existing pixel/voxel presentation.
 ]]
 
 local Players = game:GetService("Players")
@@ -35,7 +28,6 @@ local S = CartConfig.Scoring
 local F = CartConfig.Features
 
 local InputRelay = require(shared:WaitForChild("InputRelay"))
-local CartUpgrades = require(shared:WaitForChild("CartUpgrades"))
 
 local CharacterCoupling = require(script.Parent:WaitForChild("CharacterCoupling"))
 local DriveState = require(script.Parent:WaitForChild("DriveState"))
@@ -48,7 +40,7 @@ task.spawn(function()
 end)
 
 -- ── Input ────────────────────────────────────────────────────────────────────
-local input = { throttle = 0, brake = 0, steer = 0, drift = false, boost = false }
+local input = { throttle = 0, brake = 0, steer = 0, drift = false }
 
 local function readGamepad(): (number, number, boolean)
 	local steer, throttle, drift = 0, 0, false
@@ -91,7 +83,7 @@ local function readInput(dt)
 	dt = math.clamp(dt or 1 / 60, 1 / 240, 1 / 30)
 	-- raw targets first (keyboard / pad / touch merged), then smoothed so a
 	-- keyboard tap is a ramp instead of a step (v0.7)
-	local tThrottle, tBrake, tSteer, tDrift, tBoost = 0, 0, 0, false, false
+	local tThrottle, tBrake, tSteer, tDrift = 0, 0, 0, false
 
 	if not UserInputService:GetFocusedTextBox() then
 		tThrottle = (isDown(Enum.KeyCode.W) or isDown(Enum.KeyCode.Up)) and 1 or 0
@@ -113,16 +105,6 @@ local function readInput(dt)
 			tDrift = true
 		end
 
-		tBoost = isDown(F.BoostKey)
-		if not tBoost then
-			for _, pad in ipairs(UserInputService:GetConnectedGamepads()) do
-				if UserInputService:IsGamepadButtonDown(pad, Enum.KeyCode.ButtonY) then
-					tBoost = true
-					break
-				end
-			end
-		end
-
 		-- touch controls write into InputRelay; keyboard/pad always wins by max()
 		if InputRelay.active then
 			if math.abs(InputRelay.steer) > 0.02 then
@@ -132,9 +114,6 @@ local function readInput(dt)
 			tBrake = math.max(tBrake, InputRelay.brake)
 			if InputRelay.drift then
 				tDrift = true
-			end
-			if InputRelay.boost then
-				tBoost = true
 			end
 		end
 	end
@@ -146,7 +125,6 @@ local function readInput(dt)
 	if input.throttle < 0.03 then input.throttle = 0 end
 	if input.brake < 0.03 then input.brake = 0 end
 	input.drift = tDrift
-	input.boost = tBoost
 end
 
 -- ── Shared state (read by CharacterCoupling, the HUDs, the camera) ───────────
@@ -169,19 +147,25 @@ local driveState = {
 	cameraShakeEnabled = true,
 	loopDone = 0,
 	yaw = 0,
+	yawRate = 0,
 	up = Vector3.yAxis,
 	roll = 0,
 	pitch = 0,
 	shake = 0,
 	wobble = 0,
 
-	-- afterburner
-	heat = 0,
-	boosting = false,
-	overheated = false,
-	hasBoost = false,
-	boostHeld = false,
-	thrusters = false,
+	-- physical avatar/cart interaction
+	flatSpeed = 0,
+	gripEngaged = false,
+	gripLeft = 0,
+	gripRight = 0,
+	pushAccel = 0,
+	pushEffort = 0,
+	steerEffort = 0,
+	couplePhase = "none",
+	coupleDistance = 0,
+	animationState = "none",
+	animationSpeed = 0,
 
 	-- scoring
 	score = 0,
@@ -230,19 +214,30 @@ local function unbind()
 		coupling = nil
 	end
 	if chassis then
-		for _, name in ipairs({ "DriveForce", "DriveAlign" }) do
+		for _, name in ipairs({ "EnvironmentForce", "StabilityAlign", "DriveForce", "DriveAlign" }) do
 			local inst = chassis:FindFirstChild(name)
 			if inst then
 				inst:Destroy()
 			end
 		end
 	end
-	if activeCart then
-		CartUpgrades.forget(activeCart)
-	end
 	activeCart = nil
 	chassis = nil
+	homeCF = nil
 	driveState.cart = nil
+	driveState.speed = 0
+	driveState.flatSpeed = 0
+	driveState.slip = 0
+	driveState.grounded = true
+	driveState.airborne = false
+	driveState.gripEngaged = false
+	driveState.pushAccel = 0
+	driveState.pushEffort = 0
+	driveState.steerEffort = 0
+	input.throttle = 0
+	input.brake = 0
+	input.steer = 0
+	input.drift = false
 end
 
 local CORNER_OFFSETS = {
@@ -254,7 +249,11 @@ local CORNER_OFFSETS = {
 -- grounded when at least two corners (or the centre) agree. Also reports the
 -- centre hit's material/instance for surface-aware driving.
 local function probeGround(chassisPart: BasePart, up: Vector3): (Vector3, boolean, BasePart?, string)
-	rayParams.FilterDescendantsInstances = { chassisPart.Parent }
+	local exclusions = { chassisPart.Parent }
+	if player.Character then
+		table.insert(exclusions, player.Character)
+	end
+	rayParams.FilterDescendantsInstances = exclusions
 	local rayLen = chassisPart.Size.Y * 0.5 + 0.85
 	local cf = chassisPart.CFrame
 
@@ -285,6 +284,7 @@ end
 
 local zoneParams = OverlapParams.new()
 zoneParams.MaxParts = 48
+zoneParams.FilterType = Enum.RaycastFilterType.Exclude
 
 local function resetCart()
 	local cart = activeCart
@@ -317,6 +317,9 @@ local function resetCart()
 	chassisPart.AssemblyLinearVelocity = Vector3.zero
 	chassisPart.AssemblyAngularVelocity = Vector3.zero
 	chassisPart.CFrame = target * CFrame.new(0, CartConfig.Rig.RideHeight * (CartConfig.Rig.Scale or 1), 0)
+	if coupling then
+		coupling:reset()
+	end
 	driveState.yaw = math.atan2(-target.LookVector.X, -target.LookVector.Z)
 	driveState.roll = 0
 	driveState.pitch = 0
@@ -341,29 +344,41 @@ local function bind(cart: Model)
 	driveState.cart = cart
 	homeCF = primary.CFrame * CFrame.new(0, -CartConfig.Rig.RideHeight * (CartConfig.Rig.Scale or 1), 0)
 
-	local thrustAtt = primary:FindFirstChild("Thrust")
-	if not thrustAtt then
-		thrustAtt = Instance.new("Attachment")
-		thrustAtt.Name = "Thrust"
-		thrustAtt.Parent = primary
+	local driveAtt = primary:FindFirstChild("DriveAnchor")
+	if not driveAtt then
+		driveAtt = Instance.new("Attachment")
+		driveAtt.Name = "DriveAnchor"
+		driveAtt.Parent = primary
 	end
 
+	local stabilityAtt = primary:FindFirstChild("StabilityAnchor")
+	if not stabilityAtt then
+		stabilityAtt = Instance.new("Attachment")
+		stabilityAtt.Name = "StabilityAnchor"
+		stabilityAtt.Parent = primary
+	end
+	stabilityAtt.Axis = Vector3.yAxis
+	stabilityAtt.SecondaryAxis = Vector3.new(0, 0, -1)
+
 	local vf = Instance.new("VectorForce")
-	vf.Name = "DriveForce"
-	vf.Attachment0 = thrustAtt
+	vf.Name = "EnvironmentForce"
+	vf.Attachment0 = driveAtt
 	vf.RelativeTo = Enum.ActuatorRelativeTo.Attachment0
 	vf.ApplyAtCenterOfMass = true
 	vf.Force = Vector3.zero
 	vf.Parent = primary
 
 	local align = Instance.new("AlignOrientation")
-	align.Name = "DriveAlign"
+	align.Name = "StabilityAlign"
 	align.Mode = Enum.OrientationAlignmentMode.OneAttachment
-	align.Attachment0 = thrustAtt
+	align.Attachment0 = stabilityAtt
+	align.PrimaryAxis = Vector3.yAxis
+	align.SecondaryAxis = primary.CFrame.LookVector
+	align.AlignType = Enum.AlignType.PrimaryAxisParallel
 	align.MaxTorque = P.MaxTorque
 	align.MaxAngularVelocity = math.huge
 	align.RigidityEnabled = false
-	align.Responsiveness = P.YawResponsiveness
+	align.Responsiveness = P.StabilityResponsiveness
 	align.Parent = primary
 
 	do
@@ -375,8 +390,6 @@ local function bind(cart: Model)
 	end
 
 	coupling = CharacterCoupling.new(player, cart, driveState)
-	CartUpgrades.ensureFlames(cart)
-	driveState.hasBoost = CartUpgrades.hasAfterburner(cart)
 	do
 		local savedBest = player:GetAttribute("BestScore")
 		if type(savedBest) == "number" and savedBest > driveState.bestScore then
@@ -386,7 +399,6 @@ local function bind(cart: Model)
 
 	local wasGrounded = true
 	local prevVy = 0
-	local prevDriftInput = false
 	-- surface zones (BoostPad / OilSlick / GravelPatch / DeliveryPad)
 	local zoneTimer = 0
 	local zoneBoost = false
@@ -446,6 +458,11 @@ local function bind(cart: Model)
 		end
 		cart:SetAttribute("ImpactId", impactCounter)
 		cart:SetAttribute("ImpactStrength", strength)
+		if metaRemote then
+			metaRemote:FireServer({
+				kind = "impact", impactId = impactCounter, strength = strength,
+			})
+		end
 		if isCone and ancestor and now - (coneHitAt[ancestor] or -9) > 1.2 then
 			coneHitAt[ancestor] = now
 			local pts = math.floor(S.ConePoints * driveState.multiplier)
@@ -473,18 +490,23 @@ local function bind(cart: Model)
 		driveState.up = driveState.up:Lerp(normal, math.clamp(dt * P.GroundNormalRate, 0, 1)).Unit
 		local up = driveState.up
 
-		-- ── Local axes ────────────────────────────────────────────────────
-		local heading = CFrame.Angles(0, driveState.yaw, 0) * Vector3.new(0, 0, -1)
-		local flatFwd = heading - up * heading:Dot(up)
-		if flatFwd.Magnitude < 1e-4 then
-			flatFwd = Vector3.new(0, 0, -1)
+		-- ── Local axes: follow the physical chassis, never a scripted yaw ───
+		local look = primary.CFrame.LookVector
+		local heading = look - up * look:Dot(up)
+		if heading.Magnitude < 1e-4 then
+			heading = Vector3.new(0, 0, -1) + up * up.Z
 		end
-		flatFwd = flatFwd.Unit
+		local flatFwd = heading.Unit
 		local rightDir = flatFwd:Cross(up).Unit
+		driveState.yaw = math.atan2(-flatFwd.X, -flatFwd.Z)
+		-- World Y is not yaw on a pitched/rolled cart. Damping must oppose the
+		-- measured rotation around the chassis' own up axis instead.
+		driveState.yawRate = primary.AssemblyAngularVelocity:Dot(primary.CFrame.UpVector)
 
 		local fwdSpeed = vel:Dot(flatFwd)
 		local latSpeed = vel:Dot(rightDir)
 		local speed = vel.Magnitude
+		local flatSpeed = Vector3.new(vel.X, 0, vel.Z).Magnitude
 
 		-- ── Surface zones (proximity volumes in the arena) ────────────────
 		zoneTimer = zoneTimer - dt
@@ -520,18 +542,9 @@ local function bind(cart: Model)
 			end
 		end
 
-		-- ── Steering ──────────────────────────────────────────────────────
-		local speedAuth = math.clamp(speed / P.SteerFullSpeed, P.SteerAuthFloor, 1)
-		local dirSign = (fwdSpeed < -2) and -1 or 1
-		local steerRate = P.SteerRate * speedAuth * (driveState.drifting and P.DriftSteerMul or 1)
-		if grounded then
-			driveState.yaw = driveState.yaw - input.steer * steerRate * dt * dirSign
-		else
-			-- a little yaw authority in the air: you can line up your landing
-			driveState.yaw = driveState.yaw - input.steer * P.SteerRate * P.AirSteerMul * dt
-		end
-		driveState.yaw = (driveState.yaw + math.pi) % (2 * math.pi) - math.pi
-
+		-- Drift is reduced lateral grip and altered steering effort. Steering
+		-- itself is created later by differential hand forces, not by changing
+		-- driveState.yaw or directly rotating the rigid body.
 		-- ── Drift state ───────────────────────────────────────────────────
 		local slip = 0
 		if speed > 4 then
@@ -551,56 +564,8 @@ local function bind(cart: Model)
 			driveState.drifting = false
 		end
 
-		-- drift initiation kick: tapping drift throws the tail out instead of
-		-- merely waiting for slip to develop (v0.7)
-		if input.drift and not prevDriftInput and grounded and speed > P.DriftMinSpeed then
-			local kickSign = 1
-			if math.abs(input.steer) > 0.1 then
-				kickSign = math.sign(input.steer)
-			elseif slip ~= 0 then
-				kickSign = math.sign(slip)
-			end
-			driveState.yaw = driveState.yaw - kickSign * P.DriftKick
-			primary.AssemblyLinearVelocity = primary.AssemblyLinearVelocity
-				+ rightDir * (kickSign * 2.5)
-		end
-		prevDriftInput = input.drift
-
-		-- ── Forces ────────────────────────────────────────────────────────
-		-- mountable upgrades -> a local-space accel vector + a speed-cap bonus
-		local extraAccel, boostCap = CartUpgrades.step(cart, dt, {
-			boost = input.boost,
-			drifting = driveState.drifting,
-			slip = slip,
-			speed = speed,
-			fwdSpeed = fwdSpeed,
-			throttle = input.throttle,
-			grounded = grounded,
-		})
-		CartUpgrades.updateFlames(cart, dt)
-
-		if zoneBoost and grounded then
-			boostCap = boostCap + 30
-			local localBoost = primary.CFrame.Rotation:Inverse() * (flatFwd * P.BoostPadAccel)
-			extraAccel = extraAccel + localBoost
-		end
-
-		local thrustAccel = 0
-		if grounded then
-			if input.throttle > 0 and fwdSpeed < P.MaxSpeed + boostCap then
-				thrustAccel = P.Accel * input.throttle
-			end
-			if input.brake > 0 then
-				if fwdSpeed > 1 then
-					thrustAccel = thrustAccel - P.Brake * input.brake
-				elseif fwdSpeed > -P.ReverseMaxSpeed then
-					thrustAccel = thrustAccel - P.Accel * 0.55 * input.brake
-				end
-			end
-		end
-		if driveState.drifting then
-			thrustAccel = thrustAccel * (1 - P.DriftThrottleCut)
-		end
+		-- ── Forces: environment only, no player propulsion or engine upgrades ─
+		local boostAccel = (zoneBoost and grounded) and P.BoostPadAccel or 0
 
 		local dragAccel = -fwdSpeed * P.CoastDrag
 		if input.throttle < 0.05 and input.brake < 0.05 then
@@ -619,35 +584,51 @@ local function bind(cart: Model)
 		end
 		grip = grip * zoneGripMul
 		local latAccel = -latSpeed * grip
-
 		local downforce = driveState.drifting and P.DownforceDrift or P.Downforce
 
-		vf.Force = Vector3.new(
-			latAccel * mass,
-			-downforce * mass,
-			-(thrustAccel + dragAccel) * mass
-		) + extraAccel * mass
+		-- VectorForce is attachment-relative. Build the acceleration in the
+		-- measured world basis first, then convert the complete vector into
+		-- DriveAnchor's axes. Mixing world components with local X/Y/Z makes
+		-- drag/downforce/boost point the wrong way after yaw, pitch, or roll.
+		local worldForce = rightDir * (latAccel * mass)
+			+ (-up) * (downforce * mass)
+			+ flatFwd * ((dragAccel + boostAccel) * mass)
+		vf.Force = driveAtt.WorldCFrame.Rotation:Inverse() * worldForce
+		if coupling then
+			coupling:applyDrive(dt, input, {
+				grounded = grounded,
+				drifting = driveState.drifting,
+				speed = speed,
+				flatSpeed = flatSpeed,
+				fwdSpeed = fwdSpeed,
+				yawRate = driveState.yawRate,
+			})
+		end
 
-		-- ── Orientation target (flush with the slope + lean + wobble) ─────
+		-- ── Stability orientation (ground normal only; lean/wobble are visual) ─
 		driveState.wobble = driveState.wobble * math.exp(-P.LandingWobbleDecay * dt)
-		local wobbleAngle = driveState.wobble * math.sin(os.clock() * 21)
 
 		local rollTarget = math.clamp(-latSpeed * P.LeanRollGain, -P.LeanRollMax, P.LeanRollMax)
-		local pitchTarget = math.clamp(thrustAccel * P.LeanPitchGain, -P.LeanPitchMax, P.LeanPitchMax)
-			+ (boostCap > 0 and 0.025 or 0)
+		local pitchTarget = math.clamp(driveState.pushAccel * P.LeanPitchGain,
+			-P.LeanPitchMax, P.LeanPitchMax) + (zoneBoost and 0.025 or 0)
 		local k = math.clamp(dt * P.LeanSmooth, 0, 1)
 		driveState.roll = driveState.roll + (rollTarget - driveState.roll) * k
 		driveState.pitch = driveState.pitch + (pitchTarget - driveState.pitch) * k
 
-		align.CFrame = CFrame.fromMatrix(primary.Position, rightDir, up)
-			* CFrame.Angles(driveState.pitch + wobbleAngle * 0.6, 0, driveState.roll + wobbleAngle)
+		-- Only the local up axis is constrained. The target yaw is deliberately
+		-- not written: differential hand torque owns steering and yaw rate.
+		align.PrimaryAxis = up
+		-- Attachment Axis is local X and SecondaryAxis is local Y. With the
+		-- attachment's local Y pointing forward, the goal's secondary axis must
+		-- be forward too; using rightDir here would request a 90° heading turn.
+		align.SecondaryAxis = flatFwd
 
 		if not grounded then
-			align.Responsiveness = P.YawResponsivenessAir
+			align.Responsiveness = P.StabilityResponsivenessAir
 		elseif driveState.drifting then
-			align.Responsiveness = P.YawResponsivenessDrift
+			align.Responsiveness = P.StabilityResponsivenessDrift
 		else
-			align.Responsiveness = P.YawResponsiveness
+			align.Responsiveness = P.StabilityResponsiveness
 		end
 
 		-- ── Landing ───────────────────────────────────────────────────────
@@ -745,7 +726,8 @@ local function bind(cart: Model)
 			end
 
 			-- ── delivery: stopped on the pad with the cargo aboard ──────────
-			if zoneDelivery and grounded and speed < 10 and os.clock() > deliveryCooldownUntil then
+			if zoneDelivery and grounded and speed < 10 and cart:GetAttribute("Cargo") == true
+				and os.clock() > deliveryCooldownUntil then
 				deliveryCooldownUntil = os.clock() + 12
 				local pts = math.floor(S.DeliveryPoints * driveState.multiplier)
 				driveState.score = driveState.score + pts
@@ -765,6 +747,7 @@ local function bind(cart: Model)
 
 		-- ── Publish state ─────────────────────────────────────────────────
 		driveState.speed = speed
+		driveState.flatSpeed = flatSpeed
 		driveState.slip = slip
 		driveState.grounded = grounded
 		driveState.airborne = not grounded
@@ -788,14 +771,6 @@ local function bind(cart: Model)
 				})
 			end
 		end
-
-		local boostStatus = CartUpgrades.status(cart)
-		driveState.heat = boostStatus.heat
-		driveState.boosting = boostStatus.active
-		driveState.overheated = boostStatus.locked > 0
-		driveState.hasBoost = CartUpgrades.hasAfterburner(cart)
-		driveState.boostHeld = input.boost
-		driveState.thrusters = boostStatus.thrusters == true
 
 		if InputRelay.resetRequest then
 			InputRelay.resetRequest = false
@@ -844,14 +819,26 @@ UserInputService.InputBegan:Connect(function(inputObj, processed)
 	end
 end)
 
--- ── Camera: FOV with speed, boost punch, look-ahead, roll-follow, pull-in ──
-local camPrevBoosting = false
-local camBoostPunch = 0
+-- A lost window must not leave a pedal or touch steering latched. The next
+-- heartbeat will re-read real input; until then all drive effort is zero.
+UserInputService.WindowFocusReleased:Connect(function()
+	InputRelay.reset()
+	input.throttle = 0
+	input.brake = 0
+	input.steer = 0
+	input.drift = false
+	driveState.throttle = 0
+	driveState.brake = 0
+	driveState.steer = 0
+end)
+
+-- ── Camera: FOV with speed, look-ahead, roll-follow, pull-in ───────────────
 local camRollSmooth = 0
 local camYawSmooth = 0
 local boostPadParts = nil
 local boostPadsSearched = false
 local pullParams = RaycastParams.new()
+pullParams.FilterType = Enum.RaycastFilterType.Exclude
 pullParams.IgnoreWater = true
 
 RunService:BindToRenderStep("CartCamera", Enum.RenderPriority.Camera.Value + 1, function(dt)
@@ -861,14 +848,9 @@ RunService:BindToRenderStep("CartCamera", Enum.RenderPriority.Camera.Value + 1, 
 	end
 	dt = math.clamp(dt or 1 / 60, 1 / 240, 0.1)
 
-	-- FOV: speed stretch + boost punch on ignition
+	-- FOV: speed stretch only; acceleration comes from the avatar's pushing.
 	local t = math.clamp((driveState.speed - 25) / 70, 0, 1)
-	if driveState.boosting and not camPrevBoosting then
-		camBoostPunch = 1
-	end
-	camPrevBoosting = driveState.boosting == true
-	camBoostPunch = camBoostPunch * math.exp(-3 * dt)
-	local targetFov = 70 + 13 * t + (driveState.boosting and 7 or 0) + camBoostPunch * 6
+	local targetFov = 70 + 13 * t
 	cam.FieldOfView = cam.FieldOfView + (targetFov - cam.FieldOfView) * math.clamp(dt * 4, 0, 1)
 
 	local cartModel = driveState.cart

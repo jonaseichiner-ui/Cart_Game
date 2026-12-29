@@ -4,7 +4,7 @@
 	On-screen controls for phones/tablets, built entirely in code.
 
 	  left half   : steering joystick (x axis only)
-	  right side  : PUSH (throttle), BRAKE, DRIFT, BOOST
+	  right side  : PUSH (throttle), BRAKE, DRIFT
 	  top right   : RESET
 
 	It writes into the shared InputRelay module, which CartDrive reads — so the
@@ -37,7 +37,6 @@ local COL = {
 	ink = Color3.fromRGB(240, 244, 250),
 	accent = Color3.fromRGB(226, 58, 62),
 	drift = Color3.fromRGB(232, 150, 40),
-	boost = Color3.fromRGB(64, 172, 240),
 	muted = Color3.fromRGB(74, 80, 92),
 }
 local FONT = Enum.Font.GothamBold
@@ -186,15 +185,17 @@ local function makeButton(name, text, size, position, color): () -> boolean
 		end
 	end)
 
-	return function(): boolean
-		return heldBy ~= nil
-	end
+	return {
+		isHeld = function(): boolean
+			return heldBy ~= nil
+		end,
+		release = release,
+	}
 end
 
 local pushHeld = makeButton("Push", "PUSH", 116, UDim2.new(1, -26, 1, -26), COL.accent)
 local brakeHeld = makeButton("Brake", "BRAKE", 82, UDim2.new(1, -152, 1, -26), COL.muted)
 local driftHeld = makeButton("Drift", "DRIFT", 82, UDim2.new(1, -26, 1, -152), COL.drift)
-local boostHeld = makeButton("Boost", "BOOST", 68, UDim2.new(1, -26, 1, -244), COL.boost)
 
 -- RESET is a one-shot, so it gets its own small button
 do
@@ -225,16 +226,32 @@ do
 	end)
 end
 
+-- ── fail-safe release ───────────────────────────────────────────────────────
+-- Roblox does not reliably deliver InputEnded when a window loses focus or a
+-- touch is cancelled. Do not leave the last held control driving after that.
+local function clearTouchInput()
+	stickTouch = nil
+	stickKnob.Position = UDim2.new(0.5, 0, 0.5, 0)
+	pushHeld.release()
+	brakeHeld.release()
+	driftHeld.release()
+	InputRelay.steer = 0
+	InputRelay.throttle = 0
+	InputRelay.brake = 0
+	InputRelay.drift = false
+	InputRelay.active = false
+end
+
+UserInputService.WindowFocusReleased:Connect(clearTouchInput)
+
 -- ── pump the relay every frame ──────────────────────────────────────────────
 RunService.RenderStepped:Connect(function()
-	InputRelay.throttle = pushHeld() and pushStrength or 0
-	InputRelay.brake = brakeHeld() and 1 or 0
-	InputRelay.drift = driftHeld()
-	InputRelay.boost = boostHeld()
-	if InputRelay.throttle > 0 or InputRelay.brake > 0 or InputRelay.drift or InputRelay.boost then
-		InputRelay.active = true
-	end
+	InputRelay.throttle = pushHeld.isHeld() and pushStrength or 0
+	InputRelay.brake = brakeHeld.isHeld() and 1 or 0
+	InputRelay.drift = driftHeld.isHeld()
 	if not stickTouch then
 		InputRelay.steer = 0
 	end
+	InputRelay.active = stickTouch ~= nil
+		or InputRelay.throttle > 0 or InputRelay.brake > 0 or InputRelay.drift
 end)

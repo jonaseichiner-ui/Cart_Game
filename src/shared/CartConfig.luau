@@ -13,7 +13,7 @@
 
 local CartConfig = {}
 
-CartConfig.Version = "0.7.0"
+CartConfig.Version = "0.8.0"
 
 -- Show the tuning HUD on join (F3 toggles it in game). Keep false for players.
 CartConfig.Debug = false
@@ -26,7 +26,6 @@ CartConfig.Features = {
 	ThemeKey = Enum.KeyCode.G, -- cycle cart theme (explicit player choice)
 	ShakeToggleKey = Enum.KeyCode.T, -- toggle camera shake for this session
 	ResetKey = Enum.KeyCode.R,
-	BoostKey = Enum.KeyCode.E,
 	TouchControls = true, -- auto-shows on touch devices
 }
 
@@ -154,8 +153,9 @@ CartConfig.Wheels = {
 CartConfig.Physics = {
 	MaxSpeed = 96, -- top speed, studs/s
 	ReverseMaxSpeed = 26,
+	PushSpeedFalloff = 3, -- short taper near MaxSpeed; preserves the old top-speed range
 
-	Accel = 145, -- forward acceleration at full throttle
+	Accel = 145, -- acceleration produced by the avatar's push effort
 	Brake = 132, -- deceleration when holding back
 	CoastDrag = 1.5, -- drag with no throttle (1/s -> higher = stops sooner)
 	RollingFriction = 4, -- extra constant-ish drag, stops it creeping
@@ -168,16 +168,18 @@ CartConfig.Physics = {
 	Downforce = 22, -- extra -up force, keeps it planted over crests
 	DownforceDrift = 46,
 
-	SteerRate = 1.75, -- max yaw rate, rad/s
+	SteerRate = 1.75, -- steering-effort scale at full authority
+	SteerForce = 1.2, -- differential hand-acceleration per unit of steering effort
+	SteerDamping = 2.0, -- opposing hand effort proportional to actual yaw rate
 	SteerFullSpeed = 34, -- speed at which steering has full authority
 	SteerAuthFloor = 0.45, -- authority left at a standstill (0.3 felt like glue)
 	DriftSteerMul = 1.35, -- you can carve harder while sliding
 	AirSteerMul = 0.5, -- yaw authority while airborne
 
 	GroundNormalRate = 26, -- how fast the body follows the surface (loops need it high)
-	YawResponsiveness = 11, -- lower = the body lags the steering input (drift!)
-	YawResponsivenessDrift = 5.5,
-	YawResponsivenessAir = 2.2,
+	StabilityResponsiveness = 11, -- ground-normal stabilization; yaw remains physical
+	StabilityResponsivenessDrift = 5.5,
+	StabilityResponsivenessAir = 5, -- AlignOrientation's documented minimum
 	MaxTorque = 3e5,
 
 	-- Drift state machine (radians of slip between heading and velocity)
@@ -195,9 +197,9 @@ CartConfig.Physics = {
 	LandingWobble = 0.055, -- chassis wobble amplitude on a hard landing
 	LandingWobbleDecay = 5.5,
 
-	-- Drift initiation + input shaping (v0.7)
-	DriftKick = 0.22, -- radians of yaw impulse when the drift key is tapped
-	DriftThrottleCut = 0.30, -- fraction of thrust shed while drifting
+	-- Drift initiation + input shaping
+	-- Drift changes grip and steering effort; it never injects yaw or velocity directly.
+	DriftThrottleCut = 0.30, -- fraction of push effort shed while drifting
 	InputRampSteer = 14, -- 1/s smoothing toward the raw steer input
 	InputRampPedal = 9, -- 1/s smoothing toward the raw throttle input
 	InputRampBrake = 20, -- brakes bite faster than throttle spools up
@@ -207,32 +209,11 @@ CartConfig.Physics = {
 }
 
 -- ─────────────────────────────────────────────────────────────────────────────
--- UPGRADES  (mountable parts that change how the cart drives)
+-- NON-ENGINE ACCESSORIES  (mountable dressing; no propulsion or steering forces)
 -- ─────────────────────────────────────────────────────────────────────────────
 CartConfig.Upgrades = {
-	-- The first real upgrade: an afterburner on the roof.
-	-- Hold the boost key to fire. It stores heat, and overheats if you hold it.
-	Afterburner = {
-		Enabled = true,
-		Accel = 95, -- extra forward accel while firing
-		MaxSpeedBonus = 26, -- raises the speed cap while firing
-		HeatRate = 34, -- heat/second while firing
-		CoolRate = 24, -- heat/second while off
-		OverheatCooldown = 1.8, -- seconds locked out after overheatin
-			},
-
-	-- Second upgrade: side thrusters on Mount_Left + Mount_Right that push the
-	-- tail out while you're already sliding. Rewards committed drifts.
-	DriftThruster = {
-		Enabled = true,
-		LateralAccel = 62, -- extra sideways accel, in studs/s^2
-		MinSlip = 0.12, -- only fires once you're actually sideways
-		MinSpeed = 26,
-	},
-
-	-- Dressing upgrades on the previously idle mounts (Mount_Belt / Mount_Front
-	-- / Mount_Handle). Cosmetic + interaction flavour; cargo jiggles on a
-	-- visual spring but stays Massless, so handling numbers do not change.
+	-- Cosmetic accessories on Mount_Belt / Mount_Front / Mount_Handle.
+	-- Cargo jiggles on a visual spring and stays Massless by design.
 	Cargo = { Enabled = true },
 	BumperGuard = { Enabled = true },
 	HandleGear = { Enabled = true },
@@ -244,7 +225,7 @@ CartConfig.Upgrades = {
 CartConfig.Authority = {
 	Enabled = true,
 	SampleRate = 4, -- checks per second
-	-- horizontal speed above MaxSpeed + boost + this = snapshot reset
+	-- horizontal speed above MaxSpeed + this tolerance = snapshot reset
 	SpeedTolerance = 45,
 	MaxTeleportStuds = 150, -- a single-tick jump bigger than this is a teleport
 	MaxViolations = 3, -- strikes before a hard reset (still keeps the score)
@@ -267,25 +248,31 @@ CartConfig.Scoring = {
 }
 
 -- ─────────────────────────────────────────────────────────────────────────────
--- COUPLING  (how the player's character is dragged along by the cart)
+-- COUPLING  (force-limited two-hand push/steer model)
 -- ─────────────────────────────────────────────────────────────────────────────
 CartConfig.Coupling = {
-	-- Measured with tools/coupling_check.py: R = 48 keeps the chest within
-	-- 0.28 studs of the handle at every speed (watchdog only fires at 14).
-	PushResponsiveness = 48,
-	PushOrientationResponsiveness = 22,
-	-- The humanoid is NOT allowed to drive the cart: it walks into the coupling
-	-- spring, and a humanoid that always walks means a cart that never stops.
-	-- The run animation is played manually instead (see CharacterCoupling).
-	PushMaxForce = 260000,
+	-- The hands are the primary physical connection to the cart.
+	HandResponsiveness = 36,
+	HandOrientationResponsiveness = 18,
+	HandMaxForce = 24000,
+	HandMaxTorque = 12000,
+	GripBreakDistance = 4.5,
+	GripReattachDistance = 2.5,
+	ReactionMaxForce = 30000,
+	-- Character-only stance stabilization. These bodies act on the avatar, not
+	-- through a cart attachment, so the hands remain the primary cart coupling.
+	StanceMaxForce = 18000,
+	StancePositionP = 1200,
+	StancePositionD = 140,
+	StanceGyroP = 3000,
+	StanceGyroD = 300,
 
-	HangResponsiveness = 11, -- looser on purpose: he trails ~1.6 studs when towed
-	HangOrientationResponsiveness = 7.5, -- <- the swing dial
-	HangMaxForce = 150000,
 	HangPitchBack = math.rad(58),
 	HangRollSwing = 0.55,
 
 	OrientationMaxTorque = 400000,
+	RunSpeedReference = 15,
+	HangAnimationSpeed = 45,
 	-- Watchdog: release the coupling if the cart outruns the character by this much.
 	StuckDistance = 14, -- studs behind the grip
 	StuckSpeed = 18, -- studs/s the cart must be doing
@@ -295,10 +282,13 @@ CartConfig.Coupling = {
 	PushRollGain = 0.30,
 	PushRollMax = 0.22,
 
-	-- Animations. Leave "" and the script falls back to Roblox's defaults.
+	-- Optional clips. Empty slots use the avatar's own clips or procedural posing.
 	Animations = {
 		PushLoop = "",
-		Idle = "", -- standing at the handle, no throttle
+		Idle = "",
+		Brace = "",
+		PushTurnLeft = "",
+		PushTurnRight = "",
 		HangIdle = "",
 		HangAccel = "",
 		HangTurnLeft = "",
@@ -318,6 +308,12 @@ CartConfig.VFX = {
 
 	PuffRate = 34,
 	LandDustRate = 70,
+	RollDustRate = 28,
+	RollDustSpeedMax = 20,
+	BrakeDustRate = 46,
+	SpeedLineRate = 120,
+	SpeedLineSpeedMin = 55,
+	SpeedLineSpeedFull = 110,
 
 	SparkEnabled = true,
 	SparkSlip = 0.45,
@@ -341,8 +337,6 @@ CartConfig.VFX = {
 	SkidSlipEnter = 0.28,
 	SkidLifetime = 6, -- seconds a mark takes to fade out
 
-	FlameColor = Color3.fromRGB(255, 186, 92),
-	FlameColorHot = Color3.fromRGB(120, 200, 255),
 }
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -363,11 +357,6 @@ CartConfig.Audio = {
 	Drift = {
 		Id = "rbxasset://sounds/impact_water.mp3",
 		Volume = 0.30, PitchMin = 0.55, PitchMax = 1.2,
-		Loop = true,
-	},
-	Boost = {
-		Id = "rbxasset://sounds/uuhhh.mp3",
-		Volume = 0.45, PitchMin = 0.8, PitchMax = 1.7,
 		Loop = true,
 	},
 	Land = {
