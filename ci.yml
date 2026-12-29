@@ -1,0 +1,66 @@
+name: checks
+
+# Two tiers, deliberately:
+#   fast   — pure Python, no network beyond pip. Always runs.
+#   build  — downloads Rojo + Luau, rebuilds the place from src/ and verifies it.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  sim:
+    name: physics + coupling sims
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy
+      - name: Drive model (12 assertions)
+        run: python3 tools/sim_check.py
+      - name: Follow spring (does the pusher stay on the cart?)
+        run: python3 tools/coupling_check.py
+
+  build:
+    name: build the place from src/ and verify it
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Rojo
+        env:
+          ROJO_VERSION: "7.4.4"
+        run: |
+          curl -fsSL -o rojo.zip \
+            "https://github.com/rojo-rbx/rojo/releases/download/v${ROJO_VERSION}/rojo-${ROJO_VERSION}-linux-x86_64.zip"
+          unzip -o rojo.zip rojo -d /usr/local/bin
+          chmod +x /usr/local/bin/rojo
+          rojo --version
+      - name: Install Luau (needed by verify_place.py)
+        env:
+          LUAU_VERSION: "0.640"
+        run: |
+          curl -fsSL -o luau.zip \
+            "https://github.com/luau-lang/luau/releases/download/${LUAU_VERSION}/luau-ubuntu.zip"
+          unzip -o luau.zip -d /usr/local/bin
+          chmod +x /usr/local/bin/luau-compile /usr/local/bin/luau-analyze
+          luau-compile --version || true
+      - run: pip install numpy matplotlib pillow
+      - name: Build
+        run: python3 tools/build_place.py
+      - name: Verify (CFrames, ramps, loop continuity, compile every script)
+        run: python3 tools/verify_place.py
+      - name: Renders still match the config (fails if they drifted)
+        env:
+          MPLCONFIGDIR: /tmp/mpl
+        run: python3 tools/make_renders.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CartGame.rbxlx
+          path: CartGame.rbxlx
+          if-no-files-found: error

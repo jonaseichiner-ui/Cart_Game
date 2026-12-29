@@ -1,0 +1,430 @@
+--!nonstrict
+--[[
+	CharacterCoupling  (v0.6 — the "he actually comes with the cart" version)
+
+	WHAT WENT WRONG BEFORE
+	  * v0.4: the script called humanoid:Move() every frame so the run animation
+	    would play. A walking humanoid is an engine - it pushed the cart forever,
+	    so you could never stop.
+	  * v0.5: the fix removed the walking but left the humanoid standing under its
+	    own control, so the coupling spring could not actually drag it. The cart
+	    drove off and the player stayed behind.
+
+	HOW IT WORKS NOW
+	  * The body is PlatformStand (+ constraints). A PlatformStand humanoid is
+	    driven purely by physics - AlignPosition/AlignOrientation move it, and no
+	    humanoid state machine fights back. This is rigid-agnostic: R15, R6 and
+	    Rthro all work, because nothing here touches a rig's joints or names.
+	  * The player's WASD is NOT hijacked: a PlatformStand humanoid ignores
+	    movement input by itself, so there is no PlayerModule fiddling and no way
+	    to leave someone frozen with disabled controls.
+	  * The grip points are built at runtime from the character's own standing
+	    height, so a tall Rthro avatar and a short R6 avatar both land correctly.
+	  * Animations are played by hand (run cycle while pushing, dangling freefall
+	    pose once the feet leave the ground) with the rig-appropriate asset ids.
+	  * Watchdog: if the cart is fast and the character is somehow not keeping up,
+	    the coupling releases itself and warns instead of dragging the player.
+]]
+
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local shared = ReplicatedStorage:WaitForChild("CartGame")
+local CartConfig = require(shared:WaitForChild("CartConfig"))
+local P = CartConfig.Physics
+local C = CartConfig.Coupling
+
+local HANG_ON_SPEED = P.AirSpeedForHang
+local HANG_OFF_SPEED = P.AirSpeedForHang - 9 -- hysteresis so it doesn't flicker
+
+-- Roblox's own animations, so no uploads are needed.
+local ANIM = {
+	R15 = { run = "rbxassetid://507767714", dangle = "rbxassetid://507767968" },
+	R6 = { run = "rbxassetid://180426354", dangle = "rbxassetid://180436148" },
+}
+
+-- Best source of truth: the animation ids the character's own Animate script is
+-- using. Whatever rig the player has (R15, R6, Rthro, custom), those always fit.
+local function charAnimId(character: Instance, name: string): string?
+	local animate = character:FindFirstChild("Animate")
+	if not animate then
+		return nil
+	end
+	for _, d in ipairs(animate:GetDescendants()) do
+		if d.Name:lower() == name then
+			if d:IsA("StringValue") and d.Value ~= "" then
+				return d.Value
+			elseif d:IsA("Animation") and d.AnimationId ~= "" then
+				return d.AnimationId
+			end
+		end
+	end
+	return nil
+end
+
+local STUCK_DISTANCE = 14 -- studs behind the grip before we give up
+local STUCK_SPEED = 18
+
+local CharacterCoupling = {}
+CharacterCoupling.__index = CharacterCoupling
+
+-- ── Setup ────────────────────────────────────────────────────────────────────
+function CharacterCoupling.new(player: Player, cart: Model, driveState): any
+	local self = setmetatable({}, CharacterCoupling)
+	self.player = player
+	self.cart = cart
+	self.driveState = driveState
+	self.phase = "Push"
+
+	self.humanoid = nil
+	self.root = nil
+	self.rootAttachment = nil
+	self.alignPosition = nil
+	self.alignOrientation = nil
+	self.runAtt = nil
+	self.dangleAtt = nil
+	self.runtimeGrips = {}
+	self.tracks = {}
+	self.stuckTime = 0
+	self.released = false
+	self.conns = {}
+
+	if driveState then
+		driveState.couplePhase = "none"
+		driveState.coupleDistance = 0
+	end
+
+	table.insert(self.conns, player.CharacterAdded:Connect(function(character)
+		self:_bindCharacter(character)
+	end))
+	if player.Character then
+		self:_bindCharacter(player.Character)
+	end
+
+	table.insert(self.conns, RunService.RenderStepped:Connect(function(dt)
+		self:_step(dt)
+	end))
+
+	return self
+end
+
+-- ── Cleanup ──────────────────────────────────────────────────────────────────
+function CharacterCoupling:_clearCharacter()
+	for _, inst in ipairs({ self.alignPosition, self.alignOrientation, self.rootAttachment }) do
+		if inst then
+			inst:Destroy()
+		end
+	end
+	for _, att in ipairs(self.runtimeGrips) do
+		if att and att.Parent then
+			att:Destroy()
+		end
+	end
+	table.clear(self.runtimeGrips)
+
+	for _, track in pairs(self.tracks) do
+		pcall(function()
+			track:Stop(0.1)
+		end)
+	end
+	table.clear(self.tracks)
+
+	if self.humanoid and self.humanoid.Parent then
+		self.humanoid.PlatformStand = false
+		self.humanoid.WalkSpeed = 16
+	end
+
+	self.alignPosition = nil
+	self.alignOrientation = nil
+	self.rootAttachment = nil
+	self.humanoid = nil
+	self.root = nil
+end
+
+-- ── Animations ───────────────────────────────────────────────────────────────
+function CharacterCoupling:_loadTrack(humanoid: Humanoid, id: string): any
+	local animator = humanoid:FindFirstChildOfClass("Animator")
+	if not animator or id == "" then
+		return nil
+	end
+	local anim = Instance.new("Animation")
+	anim.AnimationId = id
+	local ok, track = pcall(function()
+		return animator:LoadAnimation(anim)
+	end)
+	if not ok or not track then
+		return nil
+	end
+	track.Priority = Enum.AnimationPriority.Action
+	track.Looped = true
+	return track
+end
+
+function CharacterCoupling:_play(key: string, speedScale: number)
+	local track = self.tracks[key]
+	if not track then
+		return
+	end
+	for otherKey, other in pairs(self.tracks) do
+		if otherKey ~= key and other.IsPlaying then
+			other:Stop(0.15)
+		end
+	end
+	if not track.IsPlaying then
+		track:Play(0.15)
+	end
+	track:AdjustSpeed(speedScale)
+end
+
+-- ── Bind ─────────────────────────────────────────────────────────────────────
+function CharacterCoupling:_bindCharacter(character: Model)
+	task.spawn(function()
+		local humanoid = character:WaitForChild("Humanoid", 10)
+		local root = character:WaitForChild("HumanoidRootPart", 10)
+		local chassis = self.cart and self.cart.PrimaryPart
+		if not humanoid or not root or not chassis then
+			warn("[CartCoupling] cannot couple: missing humanoid/root/chassis")
+			return
+		end
+		humanoid = humanoid :: Humanoid
+		root = root :: BasePart
+
+		self:_clearCharacter()
+		self.humanoid = humanoid
+		self.root = root
+
+		-- the cart's own grips, used only for their Z (how far behind to stand)
+		self.cartPushGrip = chassis:FindFirstChild("GripPush")
+		self.cartHangGrip = chassis:FindFirstChild("GripHang")
+		if not self.cartPushGrip then
+			warn("[CartCoupling] cart has no GripPush attachment - coupling disabled")
+			return
+		end
+
+		local S = self.cart:GetAttribute("Scale") or CartConfig.Rig.Scale or 1
+		local rideHeight = chassis.Size.Y * 0.5          -- the collider reaches the ground
+		local groundY = chassis.Position.Y - rideHeight
+		local pushZ = self.cartPushGrip.Position.Z
+		local hangZ = self.cartHangGrip and self.cartHangGrip.Position.Z or (pushZ + 0.65 * S)
+
+		-- how tall is THIS character when it stands? measured, not assumed, so
+		-- R15, R6, Rthro and scaled avatars all end up at the right height.
+		local standHeight = 3.0
+		do
+			local params = RaycastParams.new()
+			params.FilterType = Enum.RaycastFilterType.Exclude
+			params.FilterDescendantsInstances = { character }
+			local hit = workspace:Raycast(root.Position, Vector3.new(0, -8, 0), params)
+			if hit then
+				standHeight = math.clamp(root.Position.Y - hit.Position.Y, 1.5, 6.5)
+			else
+				standHeight = math.clamp(humanoid.HipHeight + root.Size.Y * 0.5, 1.5, 6.5)
+			end
+		end
+
+		local rootWorldY = groundY + standHeight
+		local localRootY = chassis.CFrame:PointToObjectSpace(
+			Vector3.new(root.Position.X, rootWorldY, root.Position.Z)).Y
+
+		-- ── stand behind the handle ──────────────────────────────────────────
+		do
+			local gripWorld = chassis.CFrame * Vector3.new(0, localRootY, pushZ)
+			local flat = Vector3.new(gripWorld.X, rootWorldY, gripWorld.Z)
+			local face = flat + chassis.CFrame.LookVector
+			character:PivotTo(CFrame.new(flat, face))
+		end
+
+		-- ── runtime grip attachments (same world height as the chest) ────────
+		local function makeGrip(name: string, localY: number, localZ: number): Attachment
+			local att = Instance.new("Attachment")
+			att.Name = name
+			att.Position = Vector3.new(0, localY, localZ)
+			att.Parent = chassis
+			table.insert(self.runtimeGrips, att)
+			return att
+		end
+
+		self.runAtt = makeGrip("CartGripRun", localRootY, pushZ)
+		self.dangleAtt = makeGrip("CartGripDangle", localRootY - 0.55 * S, hangZ)
+
+		-- ── the character's side of the constraint ───────────────────────────
+		local attach = Instance.new("Attachment")
+		attach.Name = "CartGrip"
+		attach.CFrame = CFrame.new(0, 0, 0)
+		attach.Parent = root
+		self.rootAttachment = attach
+
+		local ap = Instance.new("AlignPosition")
+		ap.Name = "CartCouplePosition"
+		ap.Mode = Enum.PositionAlignmentMode.TwoAttachments
+		ap.Attachment0 = attach
+		ap.Attachment1 = self.runAtt
+		ap.ApplyAtCenterOfMass = false
+		ap.MaxForce = C.PushMaxForce
+		ap.Responsiveness = C.PushResponsiveness
+		ap.Parent = root
+		self.alignPosition = ap
+
+		local ao = Instance.new("AlignOrientation")
+		ao.Name = "CartCoupleOrientation"
+		ao.Mode = Enum.OrientationAlignmentMode.TwoAttachments
+		ao.Attachment0 = attach
+		ao.Attachment1 = self.runAtt
+		ao.MaxTorque = 400000
+		ao.Responsiveness = C.PushOrientationResponsiveness
+		ao.RigidityEnabled = false
+		ao.ReactionTorqueEnabled = false
+		ao.Parent = root
+		self.alignOrientation = ao
+
+		-- ── hand the body over to physics ────────────────────────────────────
+		humanoid.AutoRotate = false
+		humanoid.WalkSpeed = 0
+		humanoid.PlatformStand = true -- WASD is ignored from here on
+		self.released = false
+		self.stuckTime = 0
+
+		-- ── animations ───────────────────────────────────────────────────────
+		local rigKey = (humanoid.RigType == Enum.HumanoidRigType.R6) and "R6" or "R15"
+		local ids = ANIM[rigKey] or ANIM.R15
+		local runId = charAnimId(character, "run") or charAnimId(character, "walk") or ids.run
+		local dangleId = charAnimId(character, "fall") or ids.dangle
+		self.tracks.run = self:_loadTrack(humanoid, runId)
+		self.tracks.dangle = self:_loadTrack(humanoid, dangleId)
+		if not self.tracks.run then
+			warn("[CartCoupling] run animation failed to load for " .. rigKey)
+		end
+
+		self.phase = "Push"
+		self:_applyPhase("Push", true)
+
+		humanoid.Died:Connect(function()
+			self:_clearCharacter()
+		end)
+	end)
+end
+
+-- ── Phases ───────────────────────────────────────────────────────────────────
+function CharacterCoupling:_applyPhase(phase: string, force: boolean)
+	if phase == self.phase and not force then
+		return
+	end
+	self.phase = phase
+	local ap, ao, attach = self.alignPosition, self.alignOrientation, self.rootAttachment
+	local d = self.driveState
+
+	if phase == "Hang" then
+		if ap then
+			ap.Attachment1 = self.dangleAtt
+			ap.Responsiveness = C.HangResponsiveness
+			ap.MaxForce = C.HangMaxForce
+		end
+		if ao then
+			ao.Attachment1 = self.dangleAtt
+			ao.Responsiveness = C.HangOrientationResponsiveness
+		end
+		if attach then
+			attach.CFrame = CFrame.new(0, 0, -0.35) * CFrame.Angles(-C.HangPitchBack, 0, 0)
+		end
+		self:_play("dangle", 1.2)
+	else
+		if ap then
+			ap.Attachment1 = self.runAtt
+			ap.Responsiveness = C.PushResponsiveness
+			ap.MaxForce = C.PushMaxForce
+		end
+		if ao then
+			ao.Attachment1 = self.runAtt
+			ao.Responsiveness = C.PushOrientationResponsiveness
+		end
+		if attach then
+			attach.CFrame = CFrame.new(0, 0, -0.35)
+		end
+		self:_play("run", 0.8)
+	end
+
+	if d then
+		d.couplePhase = phase
+	end
+end
+
+-- ── Per frame ────────────────────────────────────────────────────────────────
+function CharacterCoupling:_step(dt: number)
+	local humanoid, root = self.humanoid, self.root
+	if not humanoid or not root or not self.rootAttachment then
+		return
+	end
+	if humanoid.Health <= 0 then
+		return
+	end
+
+	local d = self.driveState or {}
+	local speed = d.speed or 0
+
+	-- phase switch with hysteresis
+	if self.phase == "Push" and speed > HANG_ON_SPEED then
+		self:_applyPhase("Hang", false)
+	elseif self.phase == "Hang" and speed < HANG_OFF_SPEED then
+		self:_applyPhase("Push", false)
+	end
+
+	if self.phase == "Hang" then
+		-- bank into the slide so he whips through corners
+		local swing = math.clamp(-(d.slip or 0) * C.HangRollSwing, -0.7, 0.7)
+		self.rootAttachment.CFrame = CFrame.new(0, 0, -0.35)
+			* CFrame.Angles(-(C.HangPitchBack - 0.12), 0, swing)
+		self:_play("dangle", math.clamp(speed / 45, 0.8, 1.8))
+	else
+		-- run cycle speed follows the real speed, so the legs do not skate
+		self:_play("run", math.clamp(speed / 15, 0.5, 2.4))
+
+		-- lean INTO the push when throttling, roll with the corner: the two
+		-- extra "animations" asked for (accelerate / turn), done with the
+		-- constraint's own orientation instead of an asset.
+		local lean = math.clamp((d.throttle or 0) * 0.20, 0, 0.20)
+		local roll = math.clamp(-(d.slip or 0) * 0.30, -0.22, 0.22)
+		self.rootAttachment.CFrame = CFrame.new(0, 0, -0.35) * CFrame.Angles(-lean, 0, roll)
+	end
+
+	-- ── watchdog: never leave the player behind, never freeze them ───────────
+	local target = (self.phase == "Hang") and self.dangleAtt or self.runAtt
+	if target and target.Parent then
+		local gripWorld = (target.Parent :: BasePart).CFrame * target.Position
+		local distance = (root.Position - gripWorld).Magnitude
+		if d then
+			d.coupleDistance = distance
+		end
+		if speed > STUCK_SPEED and distance > STUCK_DISTANCE then
+			self.stuckTime = self.stuckTime + dt
+			if self.stuckTime > 1.5 and not self.released then
+				self.released = true
+				warn(string.format(
+					"[CartCoupling] character is %.0f studs behind at %.0f studs/s - releasing the coupling",
+					distance, speed))
+				if self.alignPosition then
+					self.alignPosition.MaxForce = 0
+				end
+				if self.alignOrientation then
+					self.alignOrientation.MaxTorque = 0
+				end
+				humanoid.PlatformStand = false
+				humanoid.WalkSpeed = 16
+				if d then
+					d.couplePhase = "released"
+				end
+			end
+		else
+			self.stuckTime = 0
+		end
+	end
+end
+
+function CharacterCoupling:destroy()
+	for _, c in ipairs(self.conns) do
+		c:Disconnect()
+	end
+	table.clear(self.conns)
+	self:_clearCharacter()
+end
+
+return CharacterCoupling

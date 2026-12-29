@@ -1,0 +1,38 @@
+# ── build scratch (created and deleted by tools/build_place.py) ──────────────
+.build/
+place.project.json
+models/
+
+# ── Roblox / Studio ──────────────────────────────────────────────────────────
+*.rbxl.lock
+*.rbxlx.lock
+*.rbxl.bak
+*.rbxlx.bak
+rbxtemp-files/
+*.rbxm
+
+# ── Python ───────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.python-version
+.mplconfig/
+*.egg-info/
+
+# ── OS / editor ──────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*~
+
+# ── generated images / distribution archives (regenerate with the tools) ─────
+docs/renders/
+docs/concept/
+*.zip
+
+# ── keep the deliverable ─────────────────────────────────────────────────────
+!CartGame.rbxlx

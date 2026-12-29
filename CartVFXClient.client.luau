@@ -1,0 +1,60 @@
+--!nonstrict
+--[[
+	CartVFXClient
+	Builds and drives the smoke / trail / dust for EVERY cart on the client, from
+	the replicated physics. Cheap: one emitter pair per cart plus a trail, and the
+	update is a handful of dot products per frame.
+
+	If you ever run 30+ carts, gate this behind a distance check to the camera.
+]]
+
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local shared = ReplicatedStorage:WaitForChild("CartGame")
+local CartVFX = require(shared:WaitForChild("CartVFX"))
+local CartWheels = require(shared:WaitForChild("CartWheels"))
+
+local cartsFolder = workspace:WaitForChild("Carts")
+
+local tracked = {}
+
+local function track(cart: Instance)
+	if not cart:IsA("Model") or tracked[cart] then
+		return
+	end
+	if not cart.PrimaryPart then
+		cart:WaitForChild("Chassis", 10)
+	end
+	CartVFX.build(cart)
+	CartWheels.build(cart)
+	tracked[cart] = true
+end
+
+local function untrack(cart: Instance)
+	if tracked[cart] then
+		CartVFX.forget(cart)
+		CartWheels.forget(cart)
+		tracked[cart] = nil
+	end
+end
+
+for _, cart in ipairs(cartsFolder:GetChildren()) do
+	task.spawn(track, cart)
+end
+
+cartsFolder.ChildAdded:Connect(function(cart)
+	task.spawn(track, cart)
+end)
+cartsFolder.ChildRemoved:Connect(untrack)
+
+RunService.RenderStepped:Connect(function(dt)
+	for cart in pairs(tracked) do
+		if cart.Parent then
+			CartVFX.update(cart, dt)
+			CartWheels.update(cart, dt)
+		else
+			untrack(cart)
+		end
+	end
+end)

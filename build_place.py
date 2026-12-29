@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""
+build_place.py — writes the arena models + a Rojo project into a throwaway build
+directory, calls `rojo build`, and drops the finished place in the repository root:
+
+    CartGame.rbxlx        <- the deliverable, always here
+    src/ tools/ docs/     <- everything else
+
+No generated files are left behind: the scratch directory is removed again.
+
+Run from the repo root:  python3 tools/build_place.py
+"""
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+
+import arena_def  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent   # repository root
+SCRATCH = ROOT / ".build"                                # throwaway, deleted at the end
+MODELS = SCRATCH / "models"
+if SCRATCH.exists():
+    shutil.rmtree(SCRATCH)
+MODELS.mkdir(parents=True)
+
+ROJO = shutil.which("rojo") or "/tmp/rojo/rojo"
+
+
+def cframe_array(part):
+    R = part.rot
+    p = part.pos
+    return [round(float(p[0]), 4), round(float(p[1]), 4), round(float(p[2]), 4),
+            round(float(R[0, 0]), 5), round(float(R[0, 1]), 5), round(float(R[0, 2]), 5),
+            round(float(R[1, 0]), 5), round(float(R[1, 1]), 5), round(float(R[1, 2]), 5),
+            round(float(R[2, 0]), 5), round(float(R[2, 1]), 5), round(float(R[2, 2]), 5)]
+
+
+def part_json(item):
+    part = item["part"]
+    props = {
+        "Size": [round(float(v), 4) for v in part.size],
+        "CFrame": cframe_array(part),
+        "Anchored": True,
+        "CanCollide": bool(item["collide"]),
+        "Material": item["material"],
+        # Rojo's implicit Color3 is 0-1 floats; >1 clamps to white
+        "Color": [round(float(c) / 255.0, 4) for c in part.color],
+        "TopSurface": "Smooth",
+        "BottomSurface": "Smooth",
+    }
+    if not item["collide"]:
+        props["CanQuery"] = False
+        props["CanTouch"] = False
+    return {"Name": item["name"], "ClassName": "Part", "Properties": props}
+
+
+def spawn_json(item):
+    d = part_json(item)
+    d["ClassName"] = "SpawnLocation"
+    d["Properties"]["Neutral"] = True
+    d["Properties"]["Duration"] = 0
+    d["Properties"]["AllowTeamChangeOnTouch"] = False
+    return d
+
+
+def strip_name(d):
+    d = dict(d)
+    d.pop("Name", None)
+    return d
+
+
+def write(path, data):
+    path.write_text(json.dumps(data, indent=1))
+    print("  wrote", path.relative_to(ROOT))
+
+
+items = arena_def.build()
+
+baseplate = [i for i in items if i["name"] == "Baseplate"][0]
+spawn = [i for i in items if i["name"] == "SpawnLocation"][0]
+pads = [i for i in items if i["group"] == "spawn" and i["name"].startswith("CartPad")]
+ramps = [i for i in items if i["group"] not in ("ground", "spawn")]
+
+print("writing models...")
+write(MODELS / "Baseplate.model.json", strip_name(part_json(baseplate)))
+write(MODELS / "SpawnLocation.model.json", strip_name(spawn_json(spawn)))
+write(MODELS / "CartSpawns.model.json", {
+    "ClassName": "Folder",
+    "Children": [part_json(p) for p in pads],
+})
+write(MODELS / "Ramps.model.json", {
+    "ClassName": "Folder",
+    "Children": [part_json(p) for p in ramps],
+})
+
+project = {
+    "name": "CartGame",
+    "tree": {
+        "$className": "DataModel",
+        "Workspace": {
+            "$className": "Workspace",
+            "$properties": {"FilteringEnabled": True, "Gravity": 196.2},
+            "Baseplate": {"$path": "models/Baseplate.model.json"},
+            "SpawnLocation": {"$path": "models/SpawnLocation.model.json"},
+            "Ramps": {"$path": "models/Ramps.model.json"},
+            "CartSpawns": {"$path": "models/CartSpawns.model.json"},
+        },
+        "ReplicatedStorage": {
+            "$className": "ReplicatedStorage",
+            "CartGame": {"$path": "src/shared"},
+        },
+        "ServerScriptService": {
+            "$className": "ServerScriptService",
+            "CartGame": {"$path": "src/server"},
+        },
+        "StarterPlayer": {
+            "$className": "StarterPlayer",
+            "$properties": {"CharacterWalkSpeed": 20, "CharacterJumpPower": 42},
+            "StarterPlayerScripts": {
+                "$className": "StarterPlayerScripts",
+                "CartGame": {"$path": "src/client"},
+            },
+        },
+        "Lighting": {
+            "$className": "Lighting",
+            "$properties": {
+                "Ambient": [0.36, 0.38, 0.44],
+                "OutdoorAmbient": [0.46, 0.48, 0.55],
+                "Brightness": 2.2,
+                "ClockTime": 15.5,
+                "GlobalShadows": True,
+                "EnvironmentDiffuseScale": 0.35,
+                "EnvironmentSpecularScale": 0.4,
+                "FogEnd": 800,
+            },
+        },
+    },
+}
+# paths in a Rojo project are relative to the project file -> it lives in .build/
+project["tree"]["ReplicatedStorage"]["CartGame"]["$path"] = "../src/shared"
+project["tree"]["ServerScriptService"]["CartGame"]["$path"] = "../src/server"
+project["tree"]["StarterPlayer"]["StarterPlayerScripts"]["CartGame"]["$path"] = "../src/client"
+write(SCRATCH / "place.project.json", project)
+
+print("running rojo build...")
+out = ROOT / "CartGame.rbxlx"
+res = subprocess.run([ROJO, "build", str(SCRATCH / "place.project.json"), "-o", str(out)],
+                     cwd=str(SCRATCH), capture_output=True, text=True)
+if res.stdout.strip():
+    print(res.stdout.strip())
+if res.returncode != 0:
+    print(res.stderr.strip())
+    shutil.rmtree(SCRATCH, ignore_errors=True)
+    sys.exit(1)
+shutil.rmtree(SCRATCH, ignore_errors=True)
+print(f"OK -> {out.relative_to(ROOT)}  ({out.stat().st_size / 1024:.1f} KB)")
