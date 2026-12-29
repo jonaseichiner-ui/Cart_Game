@@ -19,6 +19,12 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent   # repository root
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+try:
+    import arena_def as _arena  # loop geometry expectations come from the source of truth
+    LOOP_R, LOOP_THICK, LOOP_SEGS = _arena.LOOP_R, _arena.LOOP_THICK, _arena.LOOP_SEGS
+except Exception:
+    LOOP_R, LOOP_THICK, LOOP_SEGS = 8.0, 0.8, 48
 # luau-compile from PATH (CI installs it there); LUAU_COMPILE=... overrides. The
 # local sandbox fallback is /tmp/luaubin/luau-compile.
 LUAU_COMPILE = (os.environ.get("LUAU_COMPILE")
@@ -61,7 +67,7 @@ def size(item):
     return tuple(float(s.find(k).text) for k in ("X", "Y", "Z"))
 
 
-sources = {}
+sources = []  # list of (unique key, text); dict keys collided on duplicate script names
 
 
 def walk(node):
@@ -101,7 +107,7 @@ def walk(node):
             text = src.text if src is not None and src.text else ""
             if len(text) < 60:
                 problems.append(f"{name}: empty or suspicious source ({len(text)} chars)")
-            sources[f"{name}.{cls}"] = text
+            sources.append((f"{len(sources)}-{name}.{cls}", text))
         elif cls == "Folder":
             stats["folders"] += 1
         walk(item)
@@ -133,8 +139,8 @@ for ramp_name in ("BigRamp", "SmallRamp"):
 
 # ── the loop: a continuous ring whose inside surface starts at y ~ 0 ────────
 loop_items = [n for n in names if n.startswith("Loop") and "Top" not in n and "Run" not in n]
-if len(loop_items) < 40:
-    problems.append(f"loop: only {len(loop_items)} track slabs, expected ~48")
+if len(loop_items) < LOOP_SEGS - 2:
+    problems.append(f"loop: only {len(loop_items)} track slabs, expected ~{LOOP_SEGS}")
 else:
     lowest_centre = None
     highest_top = None
@@ -145,15 +151,17 @@ else:
     # Slab centres sit at radius + thickness/2, so the INNER surface is what lies
     # on the ground: the lowest centre is a half-thickness BELOW y=0 (buried in
     # the baseplate) and the ring is 2R + thickness tall.
-    if not (-1.2 <= lowest_centre <= 0.6):
+    expected_low = -LOOP_THICK / 2
+    if not (expected_low - 1.0 <= lowest_centre <= expected_low + 1.0):
         problems.append(f"loop: lowest slab centre at y={lowest_centre:.2f}, entry not flush with the ground")
-    if not (14.0 <= highest_top <= 19.0):
-        problems.append(f"loop: top at y={highest_top:.2f}, expected ~16.8 (2 x radius 8 + thickness)")
+    expected_top = 2 * LOOP_R + LOOP_THICK
+    if not (expected_top - 2.5 <= highest_top <= expected_top + 2.5):
+        problems.append(f"loop: top at y={highest_top:.2f}, expected ~{expected_top:.1f} (2 x radius + thickness)")
 
 # ── compile every script ────────────────────────────────────────────────────
 if pathlib.Path(LUAU_COMPILE).exists():
     with tempfile.TemporaryDirectory() as td:
-        for key, text in sources.items():
+        for key, text in sources:
             f = pathlib.Path(td) / (re.sub(r"[^A-Za-z0-9_.]", "_", key) + ".luau")
             f.write_text(text)
             # --binary writes bytecode to stdout, so keep it as bytes
@@ -162,8 +170,11 @@ if pathlib.Path(LUAU_COMPILE).exists():
                 err = res.stderr.decode("utf-8", "replace").strip()[:200]
                 problems.append(f"{key}: does not compile -> {err}")
     print(f"  compiled {len(sources)} scripts with luau-compile")
+elif os.environ.get("VERIFY_SKIP_COMPILE") == "1":
+    print("(luau-compile check skipped via VERIFY_SKIP_COMPILE=1)")
 else:
-    print("(luau-compile not found, skipping compile check)")
+    problems.append("luau-compile not found: script compile check would be skipped "
+                    "(install Luau or set VERIFY_SKIP_COMPILE=1 to opt out explicitly)")
 
 print(f"checked {path.name}: {stats['parts']} parts, {stats['scripts']} scripts, "
       f"{stats['folders']} folders, {path.stat().st_size / 1024:.0f} KB")

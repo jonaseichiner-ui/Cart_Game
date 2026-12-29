@@ -154,7 +154,7 @@ end
 	Turns upgrade state into force. Call once per frame from the owner.
 
 	input = { boost = bool, drifting = bool, slip = number, fwdSpeed = number,
-	          speed = number }
+	          speed = number, throttle = number?, grounded = boolean? }
 
 	Returns: localAccel (Vector3, studs/s^2 in CHASSIS space), speedBonus
 ]]
@@ -174,7 +174,7 @@ function CartUpgrades.step(cart: Model, dt: number, input: any): (Vector3, numbe
 
 	-- ── afterburner ────────────────────────────────────────────────────────
 	if A.Enabled and CartUpgrades.hasAfterburner(cart) then
-		local wantFire = input.boost == true
+		local wantFire = input.boost == true and input.grounded ~= false and (input.throttle or 0) > 0.05
 		if st.locked > 0 then
 			st.locked = math.max(0, st.locked - dt)
 			wantFire = false
@@ -315,13 +315,18 @@ function CartUpgrades.updateFlames(cart: Model, dt: number)
 		if e then
 			e.Enabled = firing
 			e.Rate = firing and 220 or 0
-			local t = math.clamp(st.heat / 100, 0, 1)
-			e.Color = ColorSequence.new({
-				ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 250, 235)),
-				ColorSequenceKeypoint.new(0.45, Cfg.VFX.FlameColor:Lerp(Cfg.VFX.FlameColorHot, t)),
-				ColorSequenceKeypoint.new(1, Color3.fromRGB(120, 60, 30)),
-			})
-			e.Speed = NumberRange.new(26 + 16 * t, 42 + 20 * t)
+			-- heat moves slowly: rebuild the sequences only when its bucket changes
+			local bucket = math.floor(st.heat / 5)
+			if e:GetAttribute("HeatBucket") ~= bucket then
+				e:SetAttribute("HeatBucket", bucket)
+				local t = math.clamp(st.heat / 100, 0, 1)
+				e.Color = ColorSequence.new({
+					ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 250, 235)),
+					ColorSequenceKeypoint.new(0.45, Cfg.VFX.FlameColor:Lerp(Cfg.VFX.FlameColorHot, t)),
+					ColorSequenceKeypoint.new(1, Color3.fromRGB(120, 60, 30)),
+				})
+				e.Speed = NumberRange.new(26 + 16 * t, 42 + 20 * t)
+			end
 		end
 		if light then
 			local target = firing and (6 + 8 * math.clamp(st.heat / 100, 0, 1)) or 0

@@ -33,7 +33,7 @@
           <string name="Name">CartConfig</string>
           <string name="Source"><![CDATA[--!nonstrict
 --[[
-	CartConfig  (v0.3)
+	CartConfig
 	Every tunable number for the cart game lives here. Nothing else in the
 	project hard-codes a magic value.
 
@@ -46,10 +46,10 @@
 
 local CartConfig = {}
 
-CartConfig.Version = "0.6.3"
+CartConfig.Version = "0.6.4"
 
--- Flip to true to show the tuning HUD (F3 toggles it in game).
-CartConfig.Debug = true
+-- Show the tuning HUD on join (F3 toggles it in game). Keep false for players.
+CartConfig.Debug = false
 
 CartConfig.Features = {
 	Scoring = true,
@@ -239,9 +239,7 @@ CartConfig.Upgrades = {
 		HeatRate = 34, -- heat/second while firing
 		CoolRate = 24, -- heat/second while off
 		OverheatCooldown = 1.8, -- seconds locked out after overheatin
-		MinHeatToFire = 4,
-		FlameLength = 3.2,
-	},
+			},
 
 	-- Second upgrade: side thrusters on Mount_Left + Mount_Right that push the
 	-- tail out while you're already sliding. Rewards committed drifts.
@@ -288,8 +286,6 @@ CartConfig.Coupling = {
 	-- The humanoid is NOT allowed to drive the cart: it walks into the coupling
 	-- spring, and a humanoid that always walks means a cart that never stops.
 	-- The run animation is played manually instead (see CharacterCoupling).
-	PushHumanoidDrive = false, -- (unused now: the humanoid is PlatformStand)
-	PushWalkSpeed = 20,
 	PushMaxForce = 260000,
 
 	HangResponsiveness = 11, -- looser on purpose: he trails ~1.6 studs when towed
@@ -297,6 +293,16 @@ CartConfig.Coupling = {
 	HangMaxForce = 150000,
 	HangPitchBack = math.rad(58),
 	HangRollSwing = 0.55,
+
+	OrientationMaxTorque = 400000,
+	-- Watchdog: release the coupling if the cart outruns the character by this much.
+	StuckDistance = 14, -- studs behind the grip
+	StuckSpeed = 18, -- studs/s the cart must be doing
+	StuckTime = 1.5, -- seconds beyond the grip before releasing
+	-- Procedural lean/roll while pushing (see CharacterCoupling:_step).
+	PushLeanMax = 0.20,
+	PushRollGain = 0.30,
+	PushRollMax = 0.22,
 
 	-- Animations. Leave "" and the script falls back to Roblox's defaults.
 	Animations = {
@@ -381,7 +387,7 @@ CartConfig.Audio = {
 -- ─────────────────────────────────────────────────────────────────────────────
 CartConfig.Arena = {
 	-- false = use the ramps already in the place file (default)
-	-- true  = generate the full 560x560 test playground around the origin
+	-- true  = generate the full Size x Size test playground around the origin
 	BuildArena = false,
 	Size = 1024,
 }
@@ -399,7 +405,7 @@ return CartConfig
 	The "we can bolt stuff on later" layer.
 
 	Rig ships with these mount points on the chassis:
-		Mount_Handle, Mount_Front, Mount_Left, Mount_Right, Mount_Top
+		Mount_Handle, Mount_Front, Mount_Left, Mount_Right, Mount_Top, Mount_Belt
 
 	Attach a part or a whole model to one of them and it becomes part of the cart
 	rigid body, without touching CartRig or the physics.
@@ -415,12 +421,19 @@ local function getChassis(cart: Model): BasePart?
 	return cart.PrimaryPart or cart:FindFirstChild("Chassis")
 end
 
+local function normalizedMountName(mountName: string): string
+	if string.sub(mountName, 1, 6) == "Mount_" then
+		return mountName
+	end
+	return "Mount_" .. mountName
+end
+
 function CartMounts.getMount(cart: Model, mountName: string): Attachment?
 	local chassis = getChassis(cart)
 	if not chassis then
 		return nil
 	end
-	local att = chassis:FindFirstChild("Mount_" .. mountName)
+	local att = chassis:FindFirstChild(normalizedMountName(mountName))
 	return (att and att:IsA("Attachment")) and att or nil
 end
 
@@ -429,7 +442,7 @@ function CartMounts.addMount(cart: Model, mountName: string, localCF: CFrame): A
 	if not chassis then
 		return nil
 	end
-	local name = if string.sub(mountName, 1, 6) == "Mount_" then mountName else "Mount_" .. mountName
+	local name = normalizedMountName(mountName)
 	local existing = chassis:FindFirstChild(name)
 	if existing then
 		return existing :: Attachment
@@ -468,10 +481,10 @@ function CartMounts.attach(cart: Model, mountName: string, thing: Instance, offs
 	if thing:IsA("BasePart") then
 		thing.CFrame = target * thing.CFrame.Rotation
 		weldPart(thing, chassis)
-		thing.Name = "Mounted_" .. mountName
+		thing.Name = "Mounted_" .. normalizedMountName(mountName)
 		thing.Parent = cart
 	elseif thing:IsA("Model") then
-		thing.Name = "Mounted_" .. mountName
+		thing.Name = "Mounted_" .. normalizedMountName(mountName)
 		local pivot = thing:GetPivot()
 		thing:PivotTo(target * pivot.Rotation)
 		for _, d in ipairs(thing:GetDescendants()) do
@@ -496,13 +509,15 @@ function CartMounts.clear(cart: Model, mountName: string)
 	if not mount then
 		return
 	end
+	local destroyed = 0
 	for _, child in ipairs(cart:GetChildren()) do
-		if (child:IsA("BasePart") or child:IsA("Model")) and child.Name == "Mounted_" .. mountName then
+		if (child:IsA("BasePart") or child:IsA("Model")) and child.Name == "Mounted_" .. normalizedMountName(mountName) then
 			child:Destroy()
+			destroyed = destroyed + 1
 		end
 	end
-	local count = (cart:GetAttribute("MountCount") or 1) :: number
-	cart:SetAttribute("MountCount", math.max(count - 1, 0))
+	local count = (cart:GetAttribute("MountCount") or 0) :: number
+	cart:SetAttribute("MountCount", math.max(count - destroyed, 0))
 end
 
 return CartMounts
@@ -1068,7 +1083,7 @@ end
 	Turns upgrade state into force. Call once per frame from the owner.
 
 	input = { boost = bool, drifting = bool, slip = number, fwdSpeed = number,
-	          speed = number }
+	          speed = number, throttle = number?, grounded = boolean? }
 
 	Returns: localAccel (Vector3, studs/s^2 in CHASSIS space), speedBonus
 ]]
@@ -1088,7 +1103,7 @@ function CartUpgrades.step(cart: Model, dt: number, input: any): (Vector3, numbe
 
 	-- ── afterburner ────────────────────────────────────────────────────────
 	if A.Enabled and CartUpgrades.hasAfterburner(cart) then
-		local wantFire = input.boost == true
+		local wantFire = input.boost == true and input.grounded ~= false and (input.throttle or 0) > 0.05
 		if st.locked > 0 then
 			st.locked = math.max(0, st.locked - dt)
 			wantFire = false
@@ -1229,13 +1244,18 @@ function CartUpgrades.updateFlames(cart: Model, dt: number)
 		if e then
 			e.Enabled = firing
 			e.Rate = firing and 220 or 0
-			local t = math.clamp(st.heat / 100, 0, 1)
-			e.Color = ColorSequence.new({
-				ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 250, 235)),
-				ColorSequenceKeypoint.new(0.45, Cfg.VFX.FlameColor:Lerp(Cfg.VFX.FlameColorHot, t)),
-				ColorSequenceKeypoint.new(1, Color3.fromRGB(120, 60, 30)),
-			})
-			e.Speed = NumberRange.new(26 + 16 * t, 42 + 20 * t)
+			-- heat moves slowly: rebuild the sequences only when its bucket changes
+			local bucket = math.floor(st.heat / 5)
+			if e:GetAttribute("HeatBucket") ~= bucket then
+				e:SetAttribute("HeatBucket", bucket)
+				local t = math.clamp(st.heat / 100, 0, 1)
+				e.Color = ColorSequence.new({
+					ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 250, 235)),
+					ColorSequenceKeypoint.new(0.45, Cfg.VFX.FlameColor:Lerp(Cfg.VFX.FlameColorHot, t)),
+					ColorSequenceKeypoint.new(1, Color3.fromRGB(120, 60, 30)),
+				})
+				e.Speed = NumberRange.new(26 + 16 * t, 42 + 20 * t)
+			end
 		end
 		if light then
 			local target = firing and (6 + 8 * math.clamp(st.heat / 100, 0, 1)) or 0
@@ -1364,6 +1384,16 @@ function CartVFX.build(cart: Model)
 		return
 	end
 
+	if cache[cart] then
+		return cache[cart] -- already built; don't duplicate emitters
+	end
+	-- Clear any attachments left by an earlier (pre-cache) build.
+	for _, d in ipairs(cart:GetDescendants()) do
+		if string.sub(d.Name, 1, 11) == "SmokeAttach" or string.sub(d.Name, 1, 11) == "SparkAttach" or d.Name == "PuffAttach" or d.Name == "LandAttach" or d.Name == "SpeedTrail" then
+			d:Destroy()
+		end
+	end
+
 	SCALE = cart:GetAttribute("Scale") or Cfg.Rig.Scale or 1
 
 	local data = {
@@ -1375,35 +1405,40 @@ function CartVFX.build(cart: Model)
 	}
 
 	-- Drift smoke + sparks on both rear casters.
-	for _, wheelName in ipairs({ "WheelRearLeft", "WheelRearRight" }) do
-		local wheel = cart:FindFirstChild(wheelName, true)
-		if wheel and wheel:IsA("BasePart") then
-			local att = attachment(wheel, "SmokeAttach", CFrame.new(0, px(-0.1), 0))
-			data.smoke[#data.smoke + 1] = makeSmoke("DriftSmoke", att, V.SmokeRate)
+	-- Anchored to the CHASSIS at the rear-wheel positions, not to the wheels:
+	-- a wheel attachment spins with the wheel and smears the emission.
+	local rearX = Cfg.Rig.BasketWidth * 0.5 - Cfg.Rig.WheelInset
+	local rearZ = Cfg.Rig.BasketLength * 0.5 - 0.42
+	local wheelY = Cfg.Rig.WheelRadius - Cfg.Rig.RideHeight
+	for _, sx in ipairs({ -1, 1 }) do
+		local suffix = (sx < 0) and "L" or "R"
+		local att = attachment(chassis, "SmokeAttach" .. suffix,
+			CFrame.new(sx * px(rearX), px(wheelY - 0.1), px(rearZ)))
+		data.smoke[#data.smoke + 1] = makeSmoke("DriftSmoke", att, V.SmokeRate)
 
-			local sparkAtt = attachment(wheel, "SparkAttach", CFrame.new(0, px(-0.3), 0))
-			local spark = Instance.new("ParticleEmitter")
-			spark.Name = "DriftSparks"
-			spark.Texture = SPARK_TEX
-			spark.Rate = 0
-			spark.Enabled = false
-			spark.Lifetime = NumberRange.new(0.18, 0.42)
-			spark.Speed = pxRange(8, 22)
-			spark.SpreadAngle = Vector2.new(60, 60)
-			spark.EmissionDirection = Enum.NormalId.Top
-			spark.Drag = 1.2
-			spark.Acceleration = Vector3.new(0, -40, 0)
-			spark.LightEmission = 1
-			spark.LightInfluence = 0
-			spark.Size = pxSeq({ { 0, 0.28 }, { 1, 0.02 } })
-			spark.Transparency = NumberSequence.new({
-				NumberSequenceKeypoint.new(0, 0.1),
-				NumberSequenceKeypoint.new(1, 1),
-			})
-			spark.Color = ColorSequence.new(V.SparkColor)
-			spark.Parent = sparkAtt
-			data.sparks[#data.sparks + 1] = spark
-		end
+		local sparkAtt = attachment(chassis, "SparkAttach" .. suffix,
+			CFrame.new(sx * px(rearX), px(wheelY - 0.3), px(rearZ)))
+		local spark = Instance.new("ParticleEmitter")
+		spark.Name = "DriftSparks"
+		spark.Texture = SPARK_TEX
+		spark.Rate = 0
+		spark.Enabled = false
+		spark.Lifetime = NumberRange.new(0.18, 0.42)
+		spark.Speed = pxRange(8, 22)
+		spark.SpreadAngle = Vector2.new(60, 60)
+		spark.EmissionDirection = Enum.NormalId.Top
+		spark.Drag = 1.2
+		spark.Acceleration = Vector3.new(0, -40, 0)
+		spark.LightEmission = 1
+		spark.LightInfluence = 0
+		spark.Size = pxSeq({ { 0, 0.28 }, { 1, 0.02 } })
+		spark.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.1),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		spark.Color = ColorSequence.new(V.SparkColor)
+		spark.Parent = sparkAtt
+		data.sparks[#data.sparks + 1] = spark
 	end
 
 	-- Throttle puff out the back.
@@ -1491,10 +1526,17 @@ function CartVFX.update(cart: Model, dt: number?)
 	local driftStrength = slipFactor * speedFactor
 
 	local smokeOn = V.SmokeEnabled and driftStrength > 0.03
+	local smokeBucket = math.floor(slipFactor * 20 + 0.5)
+	if data.smokeBucket ~= smokeBucket then
+		data.smokeBucket = smokeBucket
+		local smokeColor = ColorSequence.new(V.SmokeColor:Lerp(V.SmokeColorDrift, slipFactor * 0.8))
+		for _, emitter in ipairs(data.smoke) do
+			emitter.Color = smokeColor
+		end
+	end
 	for _, emitter in ipairs(data.smoke) do
 		emitter.Enabled = smokeOn
 		emitter.Rate = V.SmokeRate * driftStrength
-		emitter.Color = ColorSequence.new(V.SmokeColor:Lerp(V.SmokeColorDrift, slipFactor * 0.8))
 	end
 
 	-- ── Sparks ──────────────────────────────────────────────────────────────
@@ -1781,7 +1823,7 @@ function ArenaBuilder.build(parent: Instance): any
 	local spawns = {}
 	for i = 1, 6 do
 		local x = (i - 3.5) * 11
-		local cf = CFrame.new(x, 0.4, 45)
+		local cf = CFrame.new(x, 0.7, 45) -- pad top surface
 		spawns[i] = cf
 		makePart(parent, "CartPad" .. i, Vector3.new(5, 0.5, 7), CFrame.new(x, 0.45, 45),
 			Color3.fromRGB(48, 51, 57), Enum.Material.Concrete, false)
@@ -1814,6 +1856,15 @@ function ArenaBuilder.build(parent: Instance): any
 	end
 
 	local playerSpawn = CFrame.new(0, 4, 58)
+
+	-- A real SpawnLocation so CartServer does not invent a second one.
+	local spawnPart = Instance.new("SpawnLocation")
+	spawnPart.Name = "SpawnLocation"
+	spawnPart.Size = Vector3.new(16, 1, 16)
+	spawnPart.CFrame = CFrame.new(playerSpawn.Position.X, 0.9, playerSpawn.Position.Z)
+	spawnPart.Anchored = true
+	spawnPart.Neutral = true
+	spawnPart.Parent = parent
 
 	return {
 		spawns = spawns,
@@ -1856,6 +1907,13 @@ local ArenaBuilder = require(script.Parent:WaitForChild("ArenaBuilder"))
 local RESET_Y = -80
 local AU = CartConfig.Authority
 
+-- Per-cart server state (module scope so resetCart / PlayerRemoving can clean up).
+local lastPos: { [Model]: Vector3 } = {}
+local violations: { [Model]: number } = {}
+local lastTripAt: { [Model]: number } = {}
+local allocatedSlots: { [Player]: number } = {}
+local arenaPadCFs = nil -- { CFrame } from ArenaBuilder when BuildArena is on
+
 local function ensure(parent: Instance, name: string, className: string): Instance
 	local existing = parent:FindFirstChild(name)
 	if existing then
@@ -1871,7 +1929,10 @@ end
 if CartConfig.Arena.BuildArena then
 	local arenaModel = ensure(workspace, "CartArena", "Model")
 	if #arenaModel:GetChildren() == 0 then
-		ArenaBuilder.build(arenaModel)
+		local arenaInfo = ArenaBuilder.build(arenaModel)
+		if arenaInfo and arenaInfo.spawns then
+			arenaPadCFs = arenaInfo.spawns
+		end
 	end
 end
 
@@ -1881,7 +1942,12 @@ if not padsFolder then
 	padsFolder = Instance.new("Folder")
 	padsFolder.Name = "CartSpawns"
 	padsFolder.Parent = workspace
+	-- The generated arena already drew its own pads; only invent pads when
+	-- there is no arena to take them from (avoids duplicates/z-fighting).
 	for i = 1, 6 do
+		if arenaPadCFs then
+			break
+		end
 		local x = (i - 3.5) * 11
 		local pad = Instance.new("Part")
 		pad.Name = "CartPad" .. i
@@ -1919,6 +1985,16 @@ if not hasSpawn then
 end
 
 local function padCFrames(): { CFrame }
+	if arenaPadCFs then
+		local list = {}
+		for i, cf in ipairs(arenaPadCFs) do
+			list[i] = cf
+		end
+		table.sort(list, function(a, b)
+			return a.Position.X < b.Position.X
+		end)
+		return list
+	end
 	local list = {}
 	for _, pad in ipairs(padsFolder:GetChildren()) do
 		if pad:IsA("BasePart") then
@@ -1941,8 +2017,28 @@ end
 
 local function slotCFrame(player: Player): CFrame
 	local pads = padCFrames()
-	local slot = (player.UserId % #pads) + 1
+	local slot = allocatedSlots[player]
+	if not slot or slot > #pads then
+		slot = (player.UserId % #pads) + 1
+	end
 	return pads[slot]
+end
+
+-- Lowest free pad slot for this player (wraps by UserId only when full).
+local function allocateSlot(player: Player): number
+	local pads = padCFrames()
+	local used = {}
+	for other, slot in pairs(allocatedSlots) do
+		if other ~= player then
+			used[slot] = true
+		end
+	end
+	for i = 1, #pads do
+		if not used[i] then
+			return i
+		end
+	end
+	return (player.UserId % #pads) + 1
 end
 
 local function giveNetworkOwnership(cart: Model, player: Player)
@@ -1974,7 +2070,8 @@ local function resetCart(cart: Model, cf: CFrame)
 	end
 	chassis.AssemblyLinearVelocity = Vector3.zero
 	chassis.AssemblyAngularVelocity = Vector3.zero
-	chassis.CFrame = cf * CFrame.new(0, CartConfig.Rig.RideHeight, 0)
+	chassis.CFrame = cf * CFrame.new(0, CartConfig.Rig.RideHeight * (CartConfig.Rig.Scale or 1), 0)
+	lastPos[cart] = chassis.Position -- authorised teleport: don't flag it
 end
 
 -- Deterministic palette per player, so a full server never looks like clones.
@@ -1996,8 +2093,11 @@ local function spawnCartFor(player: Player): Model
 		old:Destroy()
 	end
 
+	local slot = allocateSlot(player)
+	allocatedSlots[player] = slot
 	local model = CartRig.build(slotCFrame(player), themeFor(player))
 	model.Name = cartNameFor(player)
+	model:SetAttribute("SpawnSlot", slot)
 	model:SetAttribute("OwnerUserId", player.UserId)
 	model:SetAttribute("OwnerName", player.Name)
 	model.Parent = cartsFolder
@@ -2022,10 +2122,16 @@ local function placeCharacterAtCart(player: Player, character: Model, cart: Mode
 	if not root or not root:IsA("BasePart") then
 		return
 	end
-	-- stand at the push grip, at a fixed height above the ground
+	-- stand at the push grip, at this avatar's own standing height
 	local grip = chassis:FindFirstChild("GripPush")
 	local gripWorld = grip and (chassis.CFrame * grip.CFrame).Position or (chassis.CFrame * CFrame.new(0, 0, 3)).Position
-	local feet = Vector3.new(gripWorld.X, 3.0, gripWorld.Z)
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local standHeight = 3.0
+	if humanoid then
+		standHeight = math.clamp(humanoid.HipHeight + root.Size.Y * 0.5, 1.5, 6.5)
+	end
+	local groundY = chassis.Position.Y - chassis.Size.Y * 0.5
+	local feet = Vector3.new(gripWorld.X, groundY + standHeight, gripWorld.Z)
 	character:PivotTo(CFrame.new(feet, feet + chassis.CFrame.LookVector))
 end
 
@@ -2038,7 +2144,8 @@ local function onPlayerAdded(player: Player)
 			resetCart(cart :: Model, slotCFrame(player))
 			placeCharacterAtCart(player, character, cart :: Model)
 		else
-			spawnCartFor(player)
+			local newCart = spawnCartFor(player)
+			placeCharacterAtCart(player, character, newCart)
 		end
 	end)
 end
@@ -2049,8 +2156,13 @@ for _, player in ipairs(Players:GetPlayers()) do
 end
 
 Players.PlayerRemoving:Connect(function(player)
+	allocatedSlots[player] = nil
 	local cart = cartsFolder:FindFirstChild(cartNameFor(player))
 	if cart then
+		CartUpgrades.forget(cart :: Model)
+		lastPos[cart] = nil
+		violations[cart] = nil
+		lastTripAt[cart] = nil
 		cart:Destroy()
 	end
 end)
@@ -2078,9 +2190,6 @@ end)
 -- anti-cheat: it catches absurd speed and teleports, and snapshots the cart
 -- back if a player gets three strikes.
 if AU.Enabled then
-	local lastPos: { [Model]: Vector3 } = {}
-	local violations: { [Model]: number } = {}
-
 	local maxSpeed = CartConfig.Physics.MaxSpeed
 		+ (CartConfig.Upgrades.Afterburner.Enabled and CartConfig.Upgrades.Afterburner.MaxSpeedBonus or 0)
 		+ AU.SpeedTolerance
@@ -2089,6 +2198,7 @@ if AU.Enabled then
 		local interval = 1 / math.max(AU.SampleRate, 1)
 		while true do
 			task.wait(interval)
+			local pads = padCFrames()
 			for _, cart in ipairs(cartsFolder:GetChildren()) do
 				if cart:IsA("Model") then
 					local chassis = cart.PrimaryPart
@@ -2108,8 +2218,19 @@ if AU.Enabled then
 
 						lastPos[cart] = pos
 
-						if tripped then
+						-- Authorised resets land on a spawn pad: never count those as teleports.
+						local nearPad = false
+						for _, padCf in ipairs(pads) do
+							local padPos = padCf.Position + Vector3.new(0, CartConfig.Rig.RideHeight * (CartConfig.Rig.Scale or 1), 0)
+							if (pos - padPos).Magnitude < 25 then
+								nearPad = true
+								break
+							end
+						end
+
+						if tripped and not nearPad then
 							violations[cart] = (violations[cart] or 0) + 1
+						lastTripAt[cart] = os.clock()
 							cart:SetAttribute("CheatFlags", violations[cart])
 							warn(string.format("[CartServer] %s: %s (%d/%d)",
 								cart.Name, tripped, violations[cart], AU.MaxViolations))
@@ -2120,8 +2241,11 @@ if AU.Enabled then
 								local cf = owner and slotCFrame(owner) or CFrame.new(0, 0.5, 26)
 								resetCart(cart, cf)
 							end
-						elseif (violations[cart] or 0) > 0 then
-							violations[cart] = violations[cart] - 1
+						elseif (violations[cart] or 0) > 0 and os.clock() - (lastTripAt[cart] or 0) > 10 then
+							-- strikes fade after 10 quiet seconds (one at a time), not per sample
+							violations[cart] -= 1
+							lastTripAt[cart] = os.clock()
+							cart:SetAttribute("CheatFlags", violations[cart])
 						end
 					end
 				end
@@ -2181,6 +2305,7 @@ local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local CartConfig = require(ReplicatedStorage:WaitForChild("CartGame"):WaitForChild("CartConfig"))
+local DriveState = require(script.Parent:WaitForChild("DriveState"))
 local A = CartConfig.Audio
 
 if not A.Enabled then
@@ -2192,6 +2317,7 @@ local cartsFolder = workspace:WaitForChild("Carts")
 
 local sounds = {}
 local ready = false
+local boundCart = nil
 local muted = false
 
 local function masterVol(): number
@@ -2250,10 +2376,13 @@ local function bindTo(cart: Model)
 		return
 	end
 	for _, s in pairs(sounds) do
-		if s and s.Parent then
-			s:Destroy()
+		if s then
+			pcall(function()
+				s:Destroy()
+			end)
 		end
 	end
+	table.clear(sounds)
 
 	sounds.roll = makeSound("Roll", chassis, A.Roll, true)
 	sounds.drift = makeSound("Drift", chassis, A.Drift, true)
@@ -2262,6 +2391,7 @@ local function bindTo(cart: Model)
 	sounds.score = makeSound("Score", chassis, A.Score, false)
 
 	ready = true
+	boundCart = cart
 end
 
 local function lerp(a: number, b: number, t: number): number
@@ -2302,7 +2432,9 @@ task.spawn(function()
 				break
 			end
 		end
-		if own and (not sounds.roll or not sounds.roll.Parent) then
+		-- Rebind only when the cart itself changes. (Keying off a sound's Parent
+		-- looped forever when a sound failed to load and was destroyed.)
+		if own and boundCart ~= own then
 			bindTo(own)
 		end
 		task.wait(1)
@@ -2315,7 +2447,7 @@ local prevGrounded = true
 local lastPopupId = 0
 
 RunService.RenderStepped:Connect(function(dt)
-	local d = _G.CartDriveState
+	local d = DriveState.state or _G.CartDriveState
 	if not ready or not d or not d.cart then
 		return
 	end
@@ -2414,6 +2546,7 @@ local InputRelay = require(shared:WaitForChild("InputRelay"))
 local CartUpgrades = require(shared:WaitForChild("CartUpgrades"))
 
 local CharacterCoupling = require(script.Parent:WaitForChild("CharacterCoupling"))
+local DriveState = require(script.Parent:WaitForChild("DriveState"))
 
 local cartsFolder = workspace:WaitForChild("Carts")
 
@@ -2447,6 +2580,16 @@ local function isDown(key: Enum.KeyCode): boolean
 end
 
 local function readInput()
+	-- Typing in chat / a TextBox must not drive the cart: IsKeyDown polling
+	-- ignores the usual game-processed flag, so check focus explicitly.
+	if UserInputService:GetFocusedTextBox() then
+		input.throttle = 0
+		input.brake = 0
+		input.steer = 0
+		input.drift = false
+		input.boost = false
+		return
+	end
 	input.throttle = (isDown(Enum.KeyCode.W) or isDown(Enum.KeyCode.Up)) and 1 or 0
 	input.brake = (isDown(Enum.KeyCode.S) or isDown(Enum.KeyCode.Down)) and 1 or 0
 	input.steer = ((isDown(Enum.KeyCode.D) or isDown(Enum.KeyCode.Right)) and 1 or 0)
@@ -2524,7 +2667,8 @@ local driveState = {
 
 	cart = nil,
 }
-_G.CartDriveState = driveState -- handy from the command bar / other HUDs
+DriveState.state = driveState
+_G.CartDriveState = driveState -- debug mirror (command bar)
 
 local function popup(text: string)
 	driveState.popupId = driveState.popupId + 1
@@ -2563,6 +2707,9 @@ local function unbind()
 			end
 		end
 	end
+	if activeCart then
+		CartUpgrades.forget(activeCart)
+	end
 	activeCart = nil
 	chassis = nil
 	driveState.cart = nil
@@ -2571,7 +2718,9 @@ end
 local function probeGround(chassisPart: BasePart, up: Vector3): (Vector3, boolean)
 	rayParams.FilterDescendantsInstances = { chassisPart.Parent }
 	local hit = workspace:Raycast(chassisPart.Position, -up * (chassisPart.Size.Y * 0.5 + 0.85), rayParams)
-	if hit and hit.Normal:Dot(Vector3.yAxis) > 0.15 then
+	-- Accept surfaces the cart is already aligned with (loop undersides
+	-- included): test against current up, not world Y.
+	if hit and hit.Normal:Dot(up) > 0.15 then
 		return hit.Normal, true
 	end
 	return up, false
@@ -2586,8 +2735,19 @@ local function resetCart()
 	local target = homeCF
 	local pads = workspace:FindFirstChild("CartSpawns")
 	if pads then
-		local pad = pads:GetChildren()[1]
-		if pad and pad:IsA("BasePart") then
+		-- Own slot only, ordered like the server's padCFrames (by X).
+		local padList = {}
+		for _, pad in ipairs(pads:GetChildren()) do
+			if pad:IsA("BasePart") then
+				padList[#padList + 1] = pad
+			end
+		end
+		table.sort(padList, function(a, b)
+			return a.Position.X < b.Position.X
+		end)
+		local slot = cart:GetAttribute("SpawnSlot") or 1
+		local pad = padList[slot] or padList[1]
+		if pad then
 			target = CFrame.new(pad.Position.X, pad.Position.Y + pad.Size.Y * 0.5, pad.Position.Z)
 		end
 	end
@@ -2596,10 +2756,11 @@ local function resetCart()
 	end
 	chassisPart.AssemblyLinearVelocity = Vector3.zero
 	chassisPart.AssemblyAngularVelocity = Vector3.zero
-	chassisPart.CFrame = target * CFrame.new(0, CartConfig.Rig.RideHeight, 0)
+	chassisPart.CFrame = target * CFrame.new(0, CartConfig.Rig.RideHeight * (CartConfig.Rig.Scale or 1), 0)
 	driveState.yaw = math.atan2(-target.LookVector.X, -target.LookVector.Z)
 	driveState.roll = 0
 	driveState.pitch = 0
+	driveState.drifting = false
 	driveState.driftScore = 0
 	driveState.driftCombo = 0
 	driveState.comboTimer = 0
@@ -2618,7 +2779,7 @@ local function bind(cart: Model)
 	activeCart = cart
 	chassis = primary
 	driveState.cart = cart
-	homeCF = primary.CFrame * CFrame.new(0, -CartConfig.Rig.RideHeight, 0)
+	homeCF = primary.CFrame * CFrame.new(0, -CartConfig.Rig.RideHeight * (CartConfig.Rig.Scale or 1), 0)
 
 	local thrustAtt = primary:FindFirstChild("Thrust")
 	if not thrustAtt then
@@ -2717,9 +2878,21 @@ local function bind(cart: Model)
 		end
 
 		-- ── Forces ────────────────────────────────────────────────────────
+		-- mountable upgrades -> a local-space accel vector + a speed-cap bonus
+		local extraAccel, boostCap = CartUpgrades.step(cart, dt, {
+			boost = input.boost,
+			drifting = driveState.drifting,
+			slip = slip,
+			speed = speed,
+			fwdSpeed = fwdSpeed,
+			throttle = input.throttle,
+			grounded = grounded,
+		})
+		CartUpgrades.updateFlames(cart, dt)
+
 		local thrustAccel = 0
 		if grounded then
-			if input.throttle > 0 and fwdSpeed < P.MaxSpeed then
+			if input.throttle > 0 and fwdSpeed < P.MaxSpeed + boostCap then
 				thrustAccel = P.Accel * input.throttle
 			end
 			if input.brake > 0 then
@@ -2730,17 +2903,6 @@ local function bind(cart: Model)
 				end
 			end
 		end
-
-		-- mountable upgrades -> a local-space accel vector + a speed-cap bonus
-		local extraAccel, _boostCap = CartUpgrades.step(cart, dt, {
-			boost = input.boost,
-			drifting = driveState.drifting,
-			slip = slip,
-			speed = speed,
-			fwdSpeed = fwdSpeed,
-			throttle = input.throttle,
-		})
-		CartUpgrades.updateFlames(cart, dt)
 
 		local dragAccel = -fwdSpeed * P.CoastDrag
 		if input.throttle < 0.05 and input.brake < 0.05 then
@@ -2803,7 +2965,7 @@ local function bind(cart: Model)
 		-- ── Scoring ───────────────────────────────────────────────────────
 		if F.Scoring then
 			local scoring = false
-			if driveState.drifting and speed > P.DriftMinSpeed then
+			if driveState.drifting and speed > P.DriftMinSpeed and absSlip > P.DriftEnterSlip * 0.5 then
 				local gain = S.DriftPointsPerSecond
 					* math.clamp(speed / P.MaxSpeed, 0, 1.2)
 					* math.clamp(absSlip / 0.55, 0.15, 1.25)
@@ -2998,11 +3160,18 @@ cartsFolder.ChildAdded:Connect(function(cart)
 end)
 cartsFolder.ChildRemoved:Connect(untrack)
 
+local VFX_MAX_DISTANCE = 400 -- studs from the camera; beyond this, skip the per-frame work
+
 RunService.RenderStepped:Connect(function(dt)
+	local cam = workspace.CurrentCamera
+	local camPos = cam and cam.CFrame.Position
 	for cart in pairs(tracked) do
 		if cart.Parent then
-			CartVFX.update(cart, dt)
-			CartWheels.update(cart, dt)
+			local chassis = cart.PrimaryPart
+			if not camPos or not chassis or (chassis.Position - camPos).Magnitude <= VFX_MAX_DISTANCE then
+				CartVFX.update(cart, dt)
+				CartWheels.update(cart, dt)
+			end
 		else
 			untrack(cart)
 		end
@@ -3078,8 +3247,8 @@ local function charAnimId(character: Instance, name: string): string?
 	return nil
 end
 
-local STUCK_DISTANCE = 14 -- studs behind the grip before we give up
-local STUCK_SPEED = 18
+local STUCK_DISTANCE = C.StuckDistance -- studs behind the grip before we give up
+local STUCK_SPEED = C.StuckSpeed
 
 local CharacterCoupling = {}
 CharacterCoupling.__index = CharacterCoupling
@@ -3103,6 +3272,10 @@ function CharacterCoupling.new(player: Player, cart: Model, driveState): any
 	self.tracks = {}
 	self.stuckTime = 0
 	self.released = false
+	self.destroyed = false
+	self.diedConn = nil
+	self.savedWalkSpeed = nil
+	self.savedAutoRotate = nil
 	self.conns = {}
 
 	if driveState then
@@ -3126,6 +3299,10 @@ end
 
 -- ── Cleanup ──────────────────────────────────────────────────────────────────
 function CharacterCoupling:_clearCharacter()
+	if self.diedConn then
+		self.diedConn:Disconnect()
+		self.diedConn = nil
+	end
 	for _, inst in ipairs({ self.alignPosition, self.alignOrientation, self.rootAttachment }) do
 		if inst then
 			inst:Destroy()
@@ -3147,8 +3324,13 @@ function CharacterCoupling:_clearCharacter()
 
 	if self.humanoid and self.humanoid.Parent then
 		self.humanoid.PlatformStand = false
-		self.humanoid.WalkSpeed = 16
+		self.humanoid.WalkSpeed = self.savedWalkSpeed or 16
+		if self.savedAutoRotate ~= nil then
+			self.humanoid.AutoRotate = self.savedAutoRotate
+		end
 	end
+	self.savedWalkSpeed = nil
+	self.savedAutoRotate = nil
 
 	self.alignPosition = nil
 	self.alignOrientation = nil
@@ -3197,6 +3379,9 @@ function CharacterCoupling:_bindCharacter(character: Model)
 	task.spawn(function()
 		local humanoid = character:WaitForChild("Humanoid", 10)
 		local root = character:WaitForChild("HumanoidRootPart", 10)
+		if self.destroyed then
+			return
+		end
 		local chassis = self.cart and self.cart.PrimaryPart
 		if not humanoid or not root or not chassis then
 			warn("[CartCoupling] cannot couple: missing humanoid/root/chassis")
@@ -3286,7 +3471,7 @@ function CharacterCoupling:_bindCharacter(character: Model)
 		ao.Mode = Enum.OrientationAlignmentMode.TwoAttachments
 		ao.Attachment0 = attach
 		ao.Attachment1 = self.runAtt
-		ao.MaxTorque = 400000
+		ao.MaxTorque = C.OrientationMaxTorque
 		ao.Responsiveness = C.PushOrientationResponsiveness
 		ao.RigidityEnabled = false
 		ao.ReactionTorqueEnabled = false
@@ -3294,6 +3479,8 @@ function CharacterCoupling:_bindCharacter(character: Model)
 		self.alignOrientation = ao
 
 		-- ── hand the body over to physics ────────────────────────────────────
+		self.savedAutoRotate = humanoid.AutoRotate
+		self.savedWalkSpeed = humanoid.WalkSpeed
 		humanoid.AutoRotate = false
 		humanoid.WalkSpeed = 0
 		humanoid.PlatformStand = true -- WASD is ignored from here on
@@ -3314,7 +3501,7 @@ function CharacterCoupling:_bindCharacter(character: Model)
 		self.phase = "Push"
 		self:_applyPhase("Push", true)
 
-		humanoid.Died:Connect(function()
+		self.diedConn = humanoid.Died:Connect(function()
 			self:_clearCharacter()
 		end)
 	end)
@@ -3322,6 +3509,9 @@ end
 
 -- ── Phases ───────────────────────────────────────────────────────────────────
 function CharacterCoupling:_applyPhase(phase: string, force: boolean)
+	if self.released then
+		return -- watchdog released: stay released until rebind
+	end
 	if phase == self.phase and not force then
 		return
 	end
@@ -3366,6 +3556,9 @@ end
 
 -- ── Per frame ────────────────────────────────────────────────────────────────
 function CharacterCoupling:_step(dt: number)
+	if self.released or self.destroyed then
+		return
+	end
 	local humanoid, root = self.humanoid, self.root
 	if not humanoid or not root or not self.rootAttachment then
 		return
@@ -3397,8 +3590,8 @@ function CharacterCoupling:_step(dt: number)
 		-- lean INTO the push when throttling, roll with the corner: the two
 		-- extra "animations" asked for (accelerate / turn), done with the
 		-- constraint's own orientation instead of an asset.
-		local lean = math.clamp((d.throttle or 0) * 0.20, 0, 0.20)
-		local roll = math.clamp(-(d.slip or 0) * 0.30, -0.22, 0.22)
+		local lean = math.clamp((d.throttle or 0) * C.PushLeanMax, 0, C.PushLeanMax)
+		local roll = math.clamp(-(d.slip or 0) * C.PushRollGain, -C.PushRollMax, C.PushRollMax)
 		self.rootAttachment.CFrame = CFrame.new(0, 0, -0.35) * CFrame.Angles(-lean, 0, roll)
 	end
 
@@ -3412,7 +3605,7 @@ function CharacterCoupling:_step(dt: number)
 		end
 		if speed > STUCK_SPEED and distance > STUCK_DISTANCE then
 			self.stuckTime = self.stuckTime + dt
-			if self.stuckTime > 1.5 and not self.released then
+			if self.stuckTime > C.StuckTime and not self.released then
 				self.released = true
 				warn(string.format(
 					"[CartCoupling] character is %.0f studs behind at %.0f studs/s - releasing the coupling",
@@ -3424,7 +3617,15 @@ function CharacterCoupling:_step(dt: number)
 					self.alignOrientation.MaxTorque = 0
 				end
 				humanoid.PlatformStand = false
-				humanoid.WalkSpeed = 16
+				humanoid.WalkSpeed = self.savedWalkSpeed or 16
+				if self.savedAutoRotate ~= nil then
+					humanoid.AutoRotate = self.savedAutoRotate
+				end
+				for _, track in pairs(self.tracks) do
+					pcall(function()
+						track:Stop(0.1)
+					end)
+				end
 				if d then
 					d.couplePhase = "released"
 				end
@@ -3436,6 +3637,7 @@ function CharacterCoupling:_step(dt: number)
 end
 
 function CharacterCoupling:destroy()
+	self.destroyed = true
 	for _, c in ipairs(self.conns) do
 		c:Disconnect()
 	end
@@ -3468,6 +3670,7 @@ local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local CartConfig = require(ReplicatedStorage:WaitForChild("CartGame"):WaitForChild("CartConfig"))
+local DriveState = require(script.Parent:WaitForChild("DriveState"))
 if not CartConfig.Debug then
 	return
 end
@@ -3510,7 +3713,10 @@ end)
 local P = CartConfig.Physics
 
 RunService.RenderStepped:Connect(function()
-	local d = _G.CartDriveState
+	if not visible then
+		return -- hidden: don't format text every frame
+	end
+	local d = DriveState.state or _G.CartDriveState
 	if not d then
 		label.Text = "waiting for cart..."
 		return
@@ -3537,7 +3743,30 @@ end)
 ]]></string>
           </Properties>
         </Item>
-        <Item class="LocalScript" referent="22">
+        <Item class="ModuleScript" referent="22">
+          <Properties>
+            <string name="Name">DriveState</string>
+            <string name="Source"><![CDATA[--!nonstrict
+--[[
+	DriveState
+	Shared per-client mailbox for the live drive state, in the same spirit as
+	shared/InputRelay. CartDrive owns the table and publishes it here;
+	ScoreHud, DebugHud and CartAudio read it each frame.
+
+	ModuleScripts are cached per client, so every LocalScript that requires
+	this module sees the same `state` table. CartDrive also mirrors it to
+	_G.CartDriveState for command-bar debugging (backwards compatibility).
+]]
+
+local DriveState = {
+	state = nil, -- populated by CartDrive at startup
+}
+
+return DriveState
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="LocalScript" referent="23">
           <Properties>
             <string name="Name">ScoreHud</string>
             <string name="Source"><![CDATA[--!nonstrict
@@ -3545,7 +3774,7 @@ end)
 	ScoreHud
 	The game-facing HUD: total score, combo multiplier, a live drift meter and
 	floating "+points" popups. All of it is built in code — no GUI assets, no
-	explorer digging. Reads CartDrive's state through _G.CartDriveState.
+	explorer digging. Reads CartDrive's state through the shared DriveState module.
 
 	Purely cosmetic: if this script is missing the game still plays.
 ]]
@@ -3556,6 +3785,7 @@ local TweenService = game:GetService("TweenService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local CartConfig = require(ReplicatedStorage:WaitForChild("CartGame"):WaitForChild("CartConfig"))
+local DriveState = require(script.Parent:WaitForChild("DriveState"))
 local S = CartConfig.Scoring
 
 local player = Players.LocalPlayer
@@ -3726,7 +3956,7 @@ local lastPopupId = 0
 local lastText = ""
 
 RunService.RenderStepped:Connect(function(dt)
-	local d = _G.CartDriveState
+	local d = DriveState.state or _G.CartDriveState
 	if not d then
 		return
 	end
@@ -3796,7 +4026,7 @@ end)
 ]]></string>
           </Properties>
         </Item>
-        <Item class="LocalScript" referent="23">
+        <Item class="LocalScript" referent="24">
           <Properties>
             <string name="Name">TouchControls</string>
             <string name="Source"><![CDATA[--!nonstrict
@@ -3904,7 +4134,7 @@ local function insideStick(pos: Vector2): boolean
 end
 
 UserInputService.InputBegan:Connect(function(inputObj, processed)
-	if processed or inputObj.UserInputType ~= Enum.UserInputType.Touch then
+	if processed or (inputObj.UserInputType ~= Enum.UserInputType.Touch and inputObj.UserInputType ~= Enum.UserInputType.MouseButton1) then
 		return
 	end
 	if not stickTouch and insideStick(Vector2.new(inputObj.Position.X, inputObj.Position.Y)) then
@@ -3916,6 +4146,16 @@ end)
 UserInputService.InputChanged:Connect(function(inputObj)
 	if inputObj == stickTouch then
 		updateStick(Vector2.new(inputObj.Position.X, inputObj.Position.Y))
+	end
+end)
+
+-- Release: forget the touch, zero the steer and recentre the knob.
+-- (Without this the last deflection steered the cart forever.)
+UserInputService.InputEnded:Connect(function(inputObj)
+	if inputObj == stickTouch then
+		stickTouch = nil
+		stickKnob.Position = UDim2.new(0.5, 0, 0.5, 0)
+		InputRelay.steer = 0
 	end
 end)
 
@@ -4021,14 +4261,14 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="24">
+  <Item class="Workspace" referent="25">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="FilteringEnabled">true</bool>
       <float name="Gravity">196.2</float>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="25">
+    <Item class="Part" referent="26">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -4058,11 +4298,11 @@ end)
         <token name="TopSurface">0</token>
       </Properties>
     </Item>
-    <Item class="Folder" referent="26">
+    <Item class="Folder" referent="27">
       <Properties>
         <string name="Name">CartSpawns</string>
       </Properties>
-      <Item class="Part" referent="27">
+      <Item class="Part" referent="28">
         <Properties>
           <string name="Name">CartPad1</string>
           <bool name="Anchored">true</bool>
@@ -4094,7 +4334,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="28">
+      <Item class="Part" referent="29">
         <Properties>
           <string name="Name">CartPad2</string>
           <bool name="Anchored">true</bool>
@@ -4126,7 +4366,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="29">
+      <Item class="Part" referent="30">
         <Properties>
           <string name="Name">CartPad3</string>
           <bool name="Anchored">true</bool>
@@ -4158,7 +4398,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="30">
+      <Item class="Part" referent="31">
         <Properties>
           <string name="Name">CartPad4</string>
           <bool name="Anchored">true</bool>
@@ -4190,7 +4430,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="31">
+      <Item class="Part" referent="32">
         <Properties>
           <string name="Name">CartPad5</string>
           <bool name="Anchored">true</bool>
@@ -4222,7 +4462,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="32">
+      <Item class="Part" referent="33">
         <Properties>
           <string name="Name">CartPad6</string>
           <bool name="Anchored">true</bool>
@@ -4255,11 +4495,11 @@ end)
         </Properties>
       </Item>
     </Item>
-    <Item class="Folder" referent="33">
+    <Item class="Folder" referent="34">
       <Properties>
         <string name="Name">Ramps</string>
       </Properties>
-      <Item class="Part" referent="34">
+      <Item class="Part" referent="35">
         <Properties>
           <string name="Name">BigRamp</string>
           <bool name="Anchored">true</bool>
@@ -4289,7 +4529,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="35">
+      <Item class="Part" referent="36">
         <Properties>
           <string name="Name">BigRampTop</string>
           <bool name="Anchored">true</bool>
@@ -4321,7 +4561,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="36">
+      <Item class="Part" referent="37">
         <Properties>
           <string name="Name">SmallRamp</string>
           <bool name="Anchored">true</bool>
@@ -4351,7 +4591,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="37">
+      <Item class="Part" referent="38">
         <Properties>
           <string name="Name">SmallRampTop</string>
           <bool name="Anchored">true</bool>
@@ -4383,7 +4623,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="38">
+      <Item class="Part" referent="39">
         <Properties>
           <string name="Name">Loop01</string>
           <bool name="Anchored">true</bool>
@@ -4413,7 +4653,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="39">
+      <Item class="Part" referent="40">
         <Properties>
           <string name="Name">LoopTop01</string>
           <bool name="Anchored">true</bool>
@@ -4445,7 +4685,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="40">
+      <Item class="Part" referent="41">
         <Properties>
           <string name="Name">Loop02</string>
           <bool name="Anchored">true</bool>
@@ -4475,7 +4715,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="41">
+      <Item class="Part" referent="42">
         <Properties>
           <string name="Name">LoopTop02</string>
           <bool name="Anchored">true</bool>
@@ -4507,7 +4747,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="42">
+      <Item class="Part" referent="43">
         <Properties>
           <string name="Name">Loop03</string>
           <bool name="Anchored">true</bool>
@@ -4537,7 +4777,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="43">
+      <Item class="Part" referent="44">
         <Properties>
           <string name="Name">LoopTop03</string>
           <bool name="Anchored">true</bool>
@@ -4569,7 +4809,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="44">
+      <Item class="Part" referent="45">
         <Properties>
           <string name="Name">Loop04</string>
           <bool name="Anchored">true</bool>
@@ -4599,7 +4839,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="45">
+      <Item class="Part" referent="46">
         <Properties>
           <string name="Name">LoopTop04</string>
           <bool name="Anchored">true</bool>
@@ -4631,7 +4871,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="46">
+      <Item class="Part" referent="47">
         <Properties>
           <string name="Name">Loop05</string>
           <bool name="Anchored">true</bool>
@@ -4661,7 +4901,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="47">
+      <Item class="Part" referent="48">
         <Properties>
           <string name="Name">LoopTop05</string>
           <bool name="Anchored">true</bool>
@@ -4693,7 +4933,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="48">
+      <Item class="Part" referent="49">
         <Properties>
           <string name="Name">Loop06</string>
           <bool name="Anchored">true</bool>
@@ -4723,7 +4963,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="49">
+      <Item class="Part" referent="50">
         <Properties>
           <string name="Name">LoopTop06</string>
           <bool name="Anchored">true</bool>
@@ -4755,7 +4995,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="50">
+      <Item class="Part" referent="51">
         <Properties>
           <string name="Name">Loop07</string>
           <bool name="Anchored">true</bool>
@@ -4785,7 +5025,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="51">
+      <Item class="Part" referent="52">
         <Properties>
           <string name="Name">LoopTop07</string>
           <bool name="Anchored">true</bool>
@@ -4817,7 +5057,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="52">
+      <Item class="Part" referent="53">
         <Properties>
           <string name="Name">Loop08</string>
           <bool name="Anchored">true</bool>
@@ -4847,7 +5087,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="53">
+      <Item class="Part" referent="54">
         <Properties>
           <string name="Name">LoopTop08</string>
           <bool name="Anchored">true</bool>
@@ -4879,7 +5119,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="54">
+      <Item class="Part" referent="55">
         <Properties>
           <string name="Name">Loop09</string>
           <bool name="Anchored">true</bool>
@@ -4909,7 +5149,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="55">
+      <Item class="Part" referent="56">
         <Properties>
           <string name="Name">LoopTop09</string>
           <bool name="Anchored">true</bool>
@@ -4941,7 +5181,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="56">
+      <Item class="Part" referent="57">
         <Properties>
           <string name="Name">Loop10</string>
           <bool name="Anchored">true</bool>
@@ -4971,7 +5211,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="57">
+      <Item class="Part" referent="58">
         <Properties>
           <string name="Name">LoopTop10</string>
           <bool name="Anchored">true</bool>
@@ -5003,7 +5243,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="58">
+      <Item class="Part" referent="59">
         <Properties>
           <string name="Name">Loop11</string>
           <bool name="Anchored">true</bool>
@@ -5033,7 +5273,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="59">
+      <Item class="Part" referent="60">
         <Properties>
           <string name="Name">LoopTop11</string>
           <bool name="Anchored">true</bool>
@@ -5065,7 +5305,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="60">
+      <Item class="Part" referent="61">
         <Properties>
           <string name="Name">Loop12</string>
           <bool name="Anchored">true</bool>
@@ -5095,7 +5335,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="61">
+      <Item class="Part" referent="62">
         <Properties>
           <string name="Name">LoopTop12</string>
           <bool name="Anchored">true</bool>
@@ -5127,7 +5367,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="62">
+      <Item class="Part" referent="63">
         <Properties>
           <string name="Name">Loop13</string>
           <bool name="Anchored">true</bool>
@@ -5157,7 +5397,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="63">
+      <Item class="Part" referent="64">
         <Properties>
           <string name="Name">LoopTop13</string>
           <bool name="Anchored">true</bool>
@@ -5189,7 +5429,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="64">
+      <Item class="Part" referent="65">
         <Properties>
           <string name="Name">Loop14</string>
           <bool name="Anchored">true</bool>
@@ -5219,7 +5459,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="65">
+      <Item class="Part" referent="66">
         <Properties>
           <string name="Name">LoopTop14</string>
           <bool name="Anchored">true</bool>
@@ -5251,7 +5491,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="66">
+      <Item class="Part" referent="67">
         <Properties>
           <string name="Name">Loop15</string>
           <bool name="Anchored">true</bool>
@@ -5281,7 +5521,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="67">
+      <Item class="Part" referent="68">
         <Properties>
           <string name="Name">LoopTop15</string>
           <bool name="Anchored">true</bool>
@@ -5313,7 +5553,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="68">
+      <Item class="Part" referent="69">
         <Properties>
           <string name="Name">Loop16</string>
           <bool name="Anchored">true</bool>
@@ -5343,7 +5583,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="69">
+      <Item class="Part" referent="70">
         <Properties>
           <string name="Name">LoopTop16</string>
           <bool name="Anchored">true</bool>
@@ -5375,7 +5615,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="70">
+      <Item class="Part" referent="71">
         <Properties>
           <string name="Name">Loop17</string>
           <bool name="Anchored">true</bool>
@@ -5405,7 +5645,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="71">
+      <Item class="Part" referent="72">
         <Properties>
           <string name="Name">LoopTop17</string>
           <bool name="Anchored">true</bool>
@@ -5437,7 +5677,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="72">
+      <Item class="Part" referent="73">
         <Properties>
           <string name="Name">Loop18</string>
           <bool name="Anchored">true</bool>
@@ -5467,7 +5707,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="73">
+      <Item class="Part" referent="74">
         <Properties>
           <string name="Name">LoopTop18</string>
           <bool name="Anchored">true</bool>
@@ -5499,7 +5739,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="74">
+      <Item class="Part" referent="75">
         <Properties>
           <string name="Name">Loop19</string>
           <bool name="Anchored">true</bool>
@@ -5529,7 +5769,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="75">
+      <Item class="Part" referent="76">
         <Properties>
           <string name="Name">LoopTop19</string>
           <bool name="Anchored">true</bool>
@@ -5561,7 +5801,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="76">
+      <Item class="Part" referent="77">
         <Properties>
           <string name="Name">Loop20</string>
           <bool name="Anchored">true</bool>
@@ -5591,7 +5831,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="77">
+      <Item class="Part" referent="78">
         <Properties>
           <string name="Name">LoopTop20</string>
           <bool name="Anchored">true</bool>
@@ -5623,7 +5863,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="78">
+      <Item class="Part" referent="79">
         <Properties>
           <string name="Name">Loop21</string>
           <bool name="Anchored">true</bool>
@@ -5653,7 +5893,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="79">
+      <Item class="Part" referent="80">
         <Properties>
           <string name="Name">LoopTop21</string>
           <bool name="Anchored">true</bool>
@@ -5685,7 +5925,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="80">
+      <Item class="Part" referent="81">
         <Properties>
           <string name="Name">Loop22</string>
           <bool name="Anchored">true</bool>
@@ -5715,7 +5955,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="81">
+      <Item class="Part" referent="82">
         <Properties>
           <string name="Name">LoopTop22</string>
           <bool name="Anchored">true</bool>
@@ -5747,7 +5987,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="82">
+      <Item class="Part" referent="83">
         <Properties>
           <string name="Name">Loop23</string>
           <bool name="Anchored">true</bool>
@@ -5777,7 +6017,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="83">
+      <Item class="Part" referent="84">
         <Properties>
           <string name="Name">LoopTop23</string>
           <bool name="Anchored">true</bool>
@@ -5809,7 +6049,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="84">
+      <Item class="Part" referent="85">
         <Properties>
           <string name="Name">Loop24</string>
           <bool name="Anchored">true</bool>
@@ -5839,7 +6079,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="85">
+      <Item class="Part" referent="86">
         <Properties>
           <string name="Name">LoopTop24</string>
           <bool name="Anchored">true</bool>
@@ -5871,7 +6111,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="86">
+      <Item class="Part" referent="87">
         <Properties>
           <string name="Name">Loop25</string>
           <bool name="Anchored">true</bool>
@@ -5901,7 +6141,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="87">
+      <Item class="Part" referent="88">
         <Properties>
           <string name="Name">LoopTop25</string>
           <bool name="Anchored">true</bool>
@@ -5933,7 +6173,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="88">
+      <Item class="Part" referent="89">
         <Properties>
           <string name="Name">Loop26</string>
           <bool name="Anchored">true</bool>
@@ -5963,7 +6203,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="89">
+      <Item class="Part" referent="90">
         <Properties>
           <string name="Name">LoopTop26</string>
           <bool name="Anchored">true</bool>
@@ -5995,7 +6235,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="90">
+      <Item class="Part" referent="91">
         <Properties>
           <string name="Name">Loop27</string>
           <bool name="Anchored">true</bool>
@@ -6025,7 +6265,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="91">
+      <Item class="Part" referent="92">
         <Properties>
           <string name="Name">LoopTop27</string>
           <bool name="Anchored">true</bool>
@@ -6057,7 +6297,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="92">
+      <Item class="Part" referent="93">
         <Properties>
           <string name="Name">Loop28</string>
           <bool name="Anchored">true</bool>
@@ -6087,7 +6327,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="93">
+      <Item class="Part" referent="94">
         <Properties>
           <string name="Name">LoopTop28</string>
           <bool name="Anchored">true</bool>
@@ -6119,7 +6359,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="94">
+      <Item class="Part" referent="95">
         <Properties>
           <string name="Name">Loop29</string>
           <bool name="Anchored">true</bool>
@@ -6149,7 +6389,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="95">
+      <Item class="Part" referent="96">
         <Properties>
           <string name="Name">LoopTop29</string>
           <bool name="Anchored">true</bool>
@@ -6181,7 +6421,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="96">
+      <Item class="Part" referent="97">
         <Properties>
           <string name="Name">Loop30</string>
           <bool name="Anchored">true</bool>
@@ -6211,7 +6451,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="97">
+      <Item class="Part" referent="98">
         <Properties>
           <string name="Name">LoopTop30</string>
           <bool name="Anchored">true</bool>
@@ -6243,7 +6483,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="98">
+      <Item class="Part" referent="99">
         <Properties>
           <string name="Name">Loop31</string>
           <bool name="Anchored">true</bool>
@@ -6273,7 +6513,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="99">
+      <Item class="Part" referent="100">
         <Properties>
           <string name="Name">LoopTop31</string>
           <bool name="Anchored">true</bool>
@@ -6305,7 +6545,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="100">
+      <Item class="Part" referent="101">
         <Properties>
           <string name="Name">Loop32</string>
           <bool name="Anchored">true</bool>
@@ -6335,7 +6575,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="101">
+      <Item class="Part" referent="102">
         <Properties>
           <string name="Name">LoopTop32</string>
           <bool name="Anchored">true</bool>
@@ -6367,7 +6607,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="102">
+      <Item class="Part" referent="103">
         <Properties>
           <string name="Name">Loop33</string>
           <bool name="Anchored">true</bool>
@@ -6397,7 +6637,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="103">
+      <Item class="Part" referent="104">
         <Properties>
           <string name="Name">LoopTop33</string>
           <bool name="Anchored">true</bool>
@@ -6429,7 +6669,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="104">
+      <Item class="Part" referent="105">
         <Properties>
           <string name="Name">Loop34</string>
           <bool name="Anchored">true</bool>
@@ -6459,7 +6699,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="105">
+      <Item class="Part" referent="106">
         <Properties>
           <string name="Name">LoopTop34</string>
           <bool name="Anchored">true</bool>
@@ -6491,7 +6731,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="106">
+      <Item class="Part" referent="107">
         <Properties>
           <string name="Name">Loop35</string>
           <bool name="Anchored">true</bool>
@@ -6521,7 +6761,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="107">
+      <Item class="Part" referent="108">
         <Properties>
           <string name="Name">LoopTop35</string>
           <bool name="Anchored">true</bool>
@@ -6553,7 +6793,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="108">
+      <Item class="Part" referent="109">
         <Properties>
           <string name="Name">Loop36</string>
           <bool name="Anchored">true</bool>
@@ -6583,7 +6823,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="109">
+      <Item class="Part" referent="110">
         <Properties>
           <string name="Name">LoopTop36</string>
           <bool name="Anchored">true</bool>
@@ -6615,7 +6855,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="110">
+      <Item class="Part" referent="111">
         <Properties>
           <string name="Name">Loop37</string>
           <bool name="Anchored">true</bool>
@@ -6645,7 +6885,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="111">
+      <Item class="Part" referent="112">
         <Properties>
           <string name="Name">LoopTop37</string>
           <bool name="Anchored">true</bool>
@@ -6677,7 +6917,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="112">
+      <Item class="Part" referent="113">
         <Properties>
           <string name="Name">Loop38</string>
           <bool name="Anchored">true</bool>
@@ -6707,7 +6947,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="113">
+      <Item class="Part" referent="114">
         <Properties>
           <string name="Name">LoopTop38</string>
           <bool name="Anchored">true</bool>
@@ -6739,7 +6979,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="114">
+      <Item class="Part" referent="115">
         <Properties>
           <string name="Name">Loop39</string>
           <bool name="Anchored">true</bool>
@@ -6769,7 +7009,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="115">
+      <Item class="Part" referent="116">
         <Properties>
           <string name="Name">LoopTop39</string>
           <bool name="Anchored">true</bool>
@@ -6801,7 +7041,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="116">
+      <Item class="Part" referent="117">
         <Properties>
           <string name="Name">Loop40</string>
           <bool name="Anchored">true</bool>
@@ -6831,7 +7071,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="117">
+      <Item class="Part" referent="118">
         <Properties>
           <string name="Name">LoopTop40</string>
           <bool name="Anchored">true</bool>
@@ -6863,7 +7103,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="118">
+      <Item class="Part" referent="119">
         <Properties>
           <string name="Name">Loop41</string>
           <bool name="Anchored">true</bool>
@@ -6893,7 +7133,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="119">
+      <Item class="Part" referent="120">
         <Properties>
           <string name="Name">LoopTop41</string>
           <bool name="Anchored">true</bool>
@@ -6925,7 +7165,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="120">
+      <Item class="Part" referent="121">
         <Properties>
           <string name="Name">Loop42</string>
           <bool name="Anchored">true</bool>
@@ -6955,7 +7195,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="121">
+      <Item class="Part" referent="122">
         <Properties>
           <string name="Name">LoopTop42</string>
           <bool name="Anchored">true</bool>
@@ -6987,7 +7227,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="122">
+      <Item class="Part" referent="123">
         <Properties>
           <string name="Name">Loop43</string>
           <bool name="Anchored">true</bool>
@@ -7017,7 +7257,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="123">
+      <Item class="Part" referent="124">
         <Properties>
           <string name="Name">LoopTop43</string>
           <bool name="Anchored">true</bool>
@@ -7049,7 +7289,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="124">
+      <Item class="Part" referent="125">
         <Properties>
           <string name="Name">Loop44</string>
           <bool name="Anchored">true</bool>
@@ -7079,7 +7319,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="125">
+      <Item class="Part" referent="126">
         <Properties>
           <string name="Name">LoopTop44</string>
           <bool name="Anchored">true</bool>
@@ -7111,7 +7351,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="126">
+      <Item class="Part" referent="127">
         <Properties>
           <string name="Name">Loop45</string>
           <bool name="Anchored">true</bool>
@@ -7141,7 +7381,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="127">
+      <Item class="Part" referent="128">
         <Properties>
           <string name="Name">LoopTop45</string>
           <bool name="Anchored">true</bool>
@@ -7173,7 +7413,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="128">
+      <Item class="Part" referent="129">
         <Properties>
           <string name="Name">Loop46</string>
           <bool name="Anchored">true</bool>
@@ -7203,7 +7443,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="129">
+      <Item class="Part" referent="130">
         <Properties>
           <string name="Name">LoopTop46</string>
           <bool name="Anchored">true</bool>
@@ -7235,7 +7475,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="130">
+      <Item class="Part" referent="131">
         <Properties>
           <string name="Name">Loop47</string>
           <bool name="Anchored">true</bool>
@@ -7265,7 +7505,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="131">
+      <Item class="Part" referent="132">
         <Properties>
           <string name="Name">LoopTop47</string>
           <bool name="Anchored">true</bool>
@@ -7297,7 +7537,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="132">
+      <Item class="Part" referent="133">
         <Properties>
           <string name="Name">Loop48</string>
           <bool name="Anchored">true</bool>
@@ -7327,7 +7567,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="133">
+      <Item class="Part" referent="134">
         <Properties>
           <string name="Name">LoopTop48</string>
           <bool name="Anchored">true</bool>
@@ -7359,7 +7599,7 @@ end)
           <token name="TopSurface">0</token>
         </Properties>
       </Item>
-      <Item class="Part" referent="134">
+      <Item class="Part" referent="135">
         <Properties>
           <string name="Name">LoopRun</string>
           <bool name="Anchored">true</bool>
@@ -7392,7 +7632,7 @@ end)
         </Properties>
       </Item>
     </Item>
-    <Item class="SpawnLocation" referent="135">
+    <Item class="SpawnLocation" referent="136">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="AllowTeamChangeOnTouch">false</bool>

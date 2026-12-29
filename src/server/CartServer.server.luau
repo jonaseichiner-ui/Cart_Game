@@ -25,6 +25,13 @@ local ArenaBuilder = require(script.Parent:WaitForChild("ArenaBuilder"))
 local RESET_Y = -80
 local AU = CartConfig.Authority
 
+-- Per-cart server state (module scope so resetCart / PlayerRemoving can clean up).
+local lastPos: { [Model]: Vector3 } = {}
+local violations: { [Model]: number } = {}
+local lastTripAt: { [Model]: number } = {}
+local allocatedSlots: { [Player]: number } = {}
+local arenaPadCFs = nil -- { CFrame } from ArenaBuilder when BuildArena is on
+
 local function ensure(parent: Instance, name: string, className: string): Instance
 	local existing = parent:FindFirstChild(name)
 	if existing then
@@ -40,7 +47,10 @@ end
 if CartConfig.Arena.BuildArena then
 	local arenaModel = ensure(workspace, "CartArena", "Model")
 	if #arenaModel:GetChildren() == 0 then
-		ArenaBuilder.build(arenaModel)
+		local arenaInfo = ArenaBuilder.build(arenaModel)
+		if arenaInfo and arenaInfo.spawns then
+			arenaPadCFs = arenaInfo.spawns
+		end
 	end
 end
 
@@ -50,7 +60,12 @@ if not padsFolder then
 	padsFolder = Instance.new("Folder")
 	padsFolder.Name = "CartSpawns"
 	padsFolder.Parent = workspace
+	-- The generated arena already drew its own pads; only invent pads when
+	-- there is no arena to take them from (avoids duplicates/z-fighting).
 	for i = 1, 6 do
+		if arenaPadCFs then
+			break
+		end
 		local x = (i - 3.5) * 11
 		local pad = Instance.new("Part")
 		pad.Name = "CartPad" .. i
@@ -88,6 +103,16 @@ if not hasSpawn then
 end
 
 local function padCFrames(): { CFrame }
+	if arenaPadCFs then
+		local list = {}
+		for i, cf in ipairs(arenaPadCFs) do
+			list[i] = cf
+		end
+		table.sort(list, function(a, b)
+			return a.Position.X < b.Position.X
+		end)
+		return list
+	end
 	local list = {}
 	for _, pad in ipairs(padsFolder:GetChildren()) do
 		if pad:IsA("BasePart") then
@@ -110,8 +135,28 @@ end
 
 local function slotCFrame(player: Player): CFrame
 	local pads = padCFrames()
-	local slot = (player.UserId % #pads) + 1
+	local slot = allocatedSlots[player]
+	if not slot or slot > #pads then
+		slot = (player.UserId % #pads) + 1
+	end
 	return pads[slot]
+end
+
+-- Lowest free pad slot for this player (wraps by UserId only when full).
+local function allocateSlot(player: Player): number
+	local pads = padCFrames()
+	local used = {}
+	for other, slot in pairs(allocatedSlots) do
+		if other ~= player then
+			used[slot] = true
+		end
+	end
+	for i = 1, #pads do
+		if not used[i] then
+			return i
+		end
+	end
+	return (player.UserId % #pads) + 1
 end
 
 local function giveNetworkOwnership(cart: Model, player: Player)
@@ -143,7 +188,8 @@ local function resetCart(cart: Model, cf: CFrame)
 	end
 	chassis.AssemblyLinearVelocity = Vector3.zero
 	chassis.AssemblyAngularVelocity = Vector3.zero
-	chassis.CFrame = cf * CFrame.new(0, CartConfig.Rig.RideHeight, 0)
+	chassis.CFrame = cf * CFrame.new(0, CartConfig.Rig.RideHeight * (CartConfig.Rig.Scale or 1), 0)
+	lastPos[cart] = chassis.Position -- authorised teleport: don't flag it
 end
 
 -- Deterministic palette per player, so a full server never looks like clones.
@@ -165,8 +211,11 @@ local function spawnCartFor(player: Player): Model
 		old:Destroy()
 	end
 
+	local slot = allocateSlot(player)
+	allocatedSlots[player] = slot
 	local model = CartRig.build(slotCFrame(player), themeFor(player))
 	model.Name = cartNameFor(player)
+	model:SetAttribute("SpawnSlot", slot)
 	model:SetAttribute("OwnerUserId", player.UserId)
 	model:SetAttribute("OwnerName", player.Name)
 	model.Parent = cartsFolder
@@ -191,10 +240,16 @@ local function placeCharacterAtCart(player: Player, character: Model, cart: Mode
 	if not root or not root:IsA("BasePart") then
 		return
 	end
-	-- stand at the push grip, at a fixed height above the ground
+	-- stand at the push grip, at this avatar's own standing height
 	local grip = chassis:FindFirstChild("GripPush")
 	local gripWorld = grip and (chassis.CFrame * grip.CFrame).Position or (chassis.CFrame * CFrame.new(0, 0, 3)).Position
-	local feet = Vector3.new(gripWorld.X, 3.0, gripWorld.Z)
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local standHeight = 3.0
+	if humanoid then
+		standHeight = math.clamp(humanoid.HipHeight + root.Size.Y * 0.5, 1.5, 6.5)
+	end
+	local groundY = chassis.Position.Y - chassis.Size.Y * 0.5
+	local feet = Vector3.new(gripWorld.X, groundY + standHeight, gripWorld.Z)
 	character:PivotTo(CFrame.new(feet, feet + chassis.CFrame.LookVector))
 end
 
@@ -207,7 +262,8 @@ local function onPlayerAdded(player: Player)
 			resetCart(cart :: Model, slotCFrame(player))
 			placeCharacterAtCart(player, character, cart :: Model)
 		else
-			spawnCartFor(player)
+			local newCart = spawnCartFor(player)
+			placeCharacterAtCart(player, character, newCart)
 		end
 	end)
 end
@@ -218,8 +274,13 @@ for _, player in ipairs(Players:GetPlayers()) do
 end
 
 Players.PlayerRemoving:Connect(function(player)
+	allocatedSlots[player] = nil
 	local cart = cartsFolder:FindFirstChild(cartNameFor(player))
 	if cart then
+		CartUpgrades.forget(cart :: Model)
+		lastPos[cart] = nil
+		violations[cart] = nil
+		lastTripAt[cart] = nil
 		cart:Destroy()
 	end
 end)
@@ -247,9 +308,6 @@ end)
 -- anti-cheat: it catches absurd speed and teleports, and snapshots the cart
 -- back if a player gets three strikes.
 if AU.Enabled then
-	local lastPos: { [Model]: Vector3 } = {}
-	local violations: { [Model]: number } = {}
-
 	local maxSpeed = CartConfig.Physics.MaxSpeed
 		+ (CartConfig.Upgrades.Afterburner.Enabled and CartConfig.Upgrades.Afterburner.MaxSpeedBonus or 0)
 		+ AU.SpeedTolerance
@@ -258,6 +316,7 @@ if AU.Enabled then
 		local interval = 1 / math.max(AU.SampleRate, 1)
 		while true do
 			task.wait(interval)
+			local pads = padCFrames()
 			for _, cart in ipairs(cartsFolder:GetChildren()) do
 				if cart:IsA("Model") then
 					local chassis = cart.PrimaryPart
@@ -277,8 +336,19 @@ if AU.Enabled then
 
 						lastPos[cart] = pos
 
-						if tripped then
+						-- Authorised resets land on a spawn pad: never count those as teleports.
+						local nearPad = false
+						for _, padCf in ipairs(pads) do
+							local padPos = padCf.Position + Vector3.new(0, CartConfig.Rig.RideHeight * (CartConfig.Rig.Scale or 1), 0)
+							if (pos - padPos).Magnitude < 25 then
+								nearPad = true
+								break
+							end
+						end
+
+						if tripped and not nearPad then
 							violations[cart] = (violations[cart] or 0) + 1
+						lastTripAt[cart] = os.clock()
 							cart:SetAttribute("CheatFlags", violations[cart])
 							warn(string.format("[CartServer] %s: %s (%d/%d)",
 								cart.Name, tripped, violations[cart], AU.MaxViolations))
@@ -289,8 +359,11 @@ if AU.Enabled then
 								local cf = owner and slotCFrame(owner) or CFrame.new(0, 0.5, 26)
 								resetCart(cart, cf)
 							end
-						elseif (violations[cart] or 0) > 0 then
-							violations[cart] = violations[cart] - 1
+						elseif (violations[cart] or 0) > 0 and os.clock() - (lastTripAt[cart] or 0) > 10 then
+							-- strikes fade after 10 quiet seconds (one at a time), not per sample
+							violations[cart] -= 1
+							lastTripAt[cart] = os.clock()
+							cart:SetAttribute("CheatFlags", violations[cart])
 						end
 					end
 				end

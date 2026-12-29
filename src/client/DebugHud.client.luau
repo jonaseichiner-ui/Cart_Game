@@ -16,6 +16,7 @@ local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local CartConfig = require(ReplicatedStorage:WaitForChild("CartGame"):WaitForChild("CartConfig"))
+local DriveState = require(script.Parent:WaitForChild("DriveState"))
 if not CartConfig.Debug then
 	return
 end
@@ -58,7 +59,10 @@ end)
 local P = CartConfig.Physics
 
 RunService.RenderStepped:Connect(function()
-	local d = _G.CartDriveState
+	if not visible then
+		return -- hidden: don't format text every frame
+	end
+	local d = DriveState.state or _G.CartDriveState
 	if not d then
 		label.Text = "waiting for cart..."
 		return

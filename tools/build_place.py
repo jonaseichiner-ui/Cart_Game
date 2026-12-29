@@ -23,10 +23,6 @@ import arena_def  # noqa: E402
 ROOT = pathlib.Path(__file__).resolve().parent.parent   # repository root
 SCRATCH = ROOT / ".build"                                # throwaway, deleted at the end
 MODELS = SCRATCH / "models"
-if SCRATCH.exists():
-    shutil.rmtree(SCRATCH)
-MODELS.mkdir(parents=True)
-
 ROJO = shutil.which("rojo") or "/tmp/rojo/rojo"
 
 
@@ -78,83 +74,95 @@ def write(path, data):
     print("  wrote", path.relative_to(ROOT))
 
 
-items = arena_def.build()
+def main():
+    if not pathlib.Path(ROJO).exists() and shutil.which(ROJO) is None:
+        print(f"error: rojo not found (looked for {ROJO!r}). Install Rojo 7.x and put it on PATH:",
+              file=sys.stderr)
+        print("  cargo install rojo   # or download a release binary from github.com/rojo-rbx/rojo", file=sys.stderr)
+        return 2
+    if SCRATCH.exists():
+        shutil.rmtree(SCRATCH)
+    MODELS.mkdir(parents=True)
+    items = arena_def.build()
 
-baseplate = [i for i in items if i["name"] == "Baseplate"][0]
-spawn = [i for i in items if i["name"] == "SpawnLocation"][0]
-pads = [i for i in items if i["group"] == "spawn" and i["name"].startswith("CartPad")]
-ramps = [i for i in items if i["group"] not in ("ground", "spawn")]
+    baseplate = [i for i in items if i["name"] == "Baseplate"][0]
+    spawn = [i for i in items if i["name"] == "SpawnLocation"][0]
+    pads = [i for i in items if i["group"] == "spawn" and i["name"].startswith("CartPad")]
+    ramps = [i for i in items if i["group"] not in ("ground", "spawn")]
 
-print("writing models...")
-write(MODELS / "Baseplate.model.json", strip_name(part_json(baseplate)))
-write(MODELS / "SpawnLocation.model.json", strip_name(spawn_json(spawn)))
-write(MODELS / "CartSpawns.model.json", {
-    "ClassName": "Folder",
-    "Children": [part_json(p) for p in pads],
-})
-write(MODELS / "Ramps.model.json", {
-    "ClassName": "Folder",
-    "Children": [part_json(p) for p in ramps],
-})
+    print("writing models...")
+    write(MODELS / "Baseplate.model.json", strip_name(part_json(baseplate)))
+    write(MODELS / "SpawnLocation.model.json", strip_name(spawn_json(spawn)))
+    write(MODELS / "CartSpawns.model.json", {
+        "ClassName": "Folder",
+        "Children": [part_json(p) for p in pads],
+    })
+    write(MODELS / "Ramps.model.json", {
+        "ClassName": "Folder",
+        "Children": [part_json(p) for p in ramps],
+    })
 
-project = {
-    "name": "CartGame",
-    "tree": {
-        "$className": "DataModel",
-        "Workspace": {
-            "$className": "Workspace",
-            "$properties": {"FilteringEnabled": True, "Gravity": 196.2},
-            "Baseplate": {"$path": "models/Baseplate.model.json"},
-            "SpawnLocation": {"$path": "models/SpawnLocation.model.json"},
-            "Ramps": {"$path": "models/Ramps.model.json"},
-            "CartSpawns": {"$path": "models/CartSpawns.model.json"},
-        },
-        "ReplicatedStorage": {
-            "$className": "ReplicatedStorage",
-            "CartGame": {"$path": "src/shared"},
-        },
-        "ServerScriptService": {
-            "$className": "ServerScriptService",
-            "CartGame": {"$path": "src/server"},
-        },
-        "StarterPlayer": {
-            "$className": "StarterPlayer",
-            "$properties": {"CharacterWalkSpeed": 20, "CharacterJumpPower": 42},
-            "StarterPlayerScripts": {
-                "$className": "StarterPlayerScripts",
-                "CartGame": {"$path": "src/client"},
+    project = {
+        "name": "CartGame",
+        "tree": {
+            "$className": "DataModel",
+            "Workspace": {
+                "$className": "Workspace",
+                "$properties": {"FilteringEnabled": True, "Gravity": 196.2},
+                "Baseplate": {"$path": "models/Baseplate.model.json"},
+                "SpawnLocation": {"$path": "models/SpawnLocation.model.json"},
+                "Ramps": {"$path": "models/Ramps.model.json"},
+                "CartSpawns": {"$path": "models/CartSpawns.model.json"},
+            },
+            "ReplicatedStorage": {
+                "$className": "ReplicatedStorage",
+                "CartGame": {"$path": "src/shared"},
+            },
+            "ServerScriptService": {
+                "$className": "ServerScriptService",
+                "CartGame": {"$path": "src/server"},
+            },
+            "StarterPlayer": {
+                "$className": "StarterPlayer",
+                "$properties": {"CharacterWalkSpeed": 20, "CharacterJumpPower": 42},
+                "StarterPlayerScripts": {
+                    "$className": "StarterPlayerScripts",
+                    "CartGame": {"$path": "src/client"},
+                },
+            },
+            "Lighting": {
+                "$className": "Lighting",
+                "$properties": {
+                    "Ambient": [0.36, 0.38, 0.44],
+                    "OutdoorAmbient": [0.46, 0.48, 0.55],
+                    "Brightness": 2.2,
+                    "ClockTime": 15.5,
+                    "GlobalShadows": True,
+                    "EnvironmentDiffuseScale": 0.35,
+                    "EnvironmentSpecularScale": 0.4,
+                    "FogEnd": 800,
+                },
             },
         },
-        "Lighting": {
-            "$className": "Lighting",
-            "$properties": {
-                "Ambient": [0.36, 0.38, 0.44],
-                "OutdoorAmbient": [0.46, 0.48, 0.55],
-                "Brightness": 2.2,
-                "ClockTime": 15.5,
-                "GlobalShadows": True,
-                "EnvironmentDiffuseScale": 0.35,
-                "EnvironmentSpecularScale": 0.4,
-                "FogEnd": 800,
-            },
-        },
-    },
-}
-# paths in a Rojo project are relative to the project file -> it lives in .build/
-project["tree"]["ReplicatedStorage"]["CartGame"]["$path"] = "../src/shared"
-project["tree"]["ServerScriptService"]["CartGame"]["$path"] = "../src/server"
-project["tree"]["StarterPlayer"]["StarterPlayerScripts"]["CartGame"]["$path"] = "../src/client"
-write(SCRATCH / "place.project.json", project)
+    }
+    # paths in a Rojo project are relative to the project file -> it lives in .build/
+    project["tree"]["ReplicatedStorage"]["CartGame"]["$path"] = "../src/shared"
+    project["tree"]["ServerScriptService"]["CartGame"]["$path"] = "../src/server"
+    project["tree"]["StarterPlayer"]["StarterPlayerScripts"]["CartGame"]["$path"] = "../src/client"
+    write(SCRATCH / "place.project.json", project)
 
-print("running rojo build...")
-out = ROOT / "CartGame.rbxlx"
-res = subprocess.run([ROJO, "build", str(SCRATCH / "place.project.json"), "-o", str(out)],
-                     cwd=str(SCRATCH), capture_output=True, text=True)
-if res.stdout.strip():
-    print(res.stdout.strip())
-if res.returncode != 0:
-    print(res.stderr.strip())
+    print("running rojo build...")
+    out = ROOT / "CartGame.rbxlx"
+    res = subprocess.run([ROJO, "build", str(SCRATCH / "place.project.json"), "-o", str(out)],
+                         cwd=str(SCRATCH), capture_output=True, text=True)
+    if res.stdout.strip():
+        print(res.stdout.strip())
+    if res.returncode != 0:
+        print(res.stderr.strip())
+        shutil.rmtree(SCRATCH, ignore_errors=True)
+        sys.exit(1)
     shutil.rmtree(SCRATCH, ignore_errors=True)
-    sys.exit(1)
-shutil.rmtree(SCRATCH, ignore_errors=True)
-print(f"OK -> {out.relative_to(ROOT)}  ({out.stat().st_size / 1024:.1f} KB)")
+    print(f"OK -> {out.relative_to(ROOT)}  ({out.stat().st_size / 1024:.1f} KB)")
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -99,7 +99,7 @@ function ArenaBuilder.build(parent: Instance): any
 	local spawns = {}
 	for i = 1, 6 do
 		local x = (i - 3.5) * 11
-		local cf = CFrame.new(x, 0.4, 45)
+		local cf = CFrame.new(x, 0.7, 45) -- pad top surface
 		spawns[i] = cf
 		makePart(parent, "CartPad" .. i, Vector3.new(5, 0.5, 7), CFrame.new(x, 0.45, 45),
 			Color3.fromRGB(48, 51, 57), Enum.Material.Concrete, false)
@@ -132,6 +132,15 @@ function ArenaBuilder.build(parent: Instance): any
 	end
 
 	local playerSpawn = CFrame.new(0, 4, 58)
+
+	-- A real SpawnLocation so CartServer does not invent a second one.
+	local spawnPart = Instance.new("SpawnLocation")
+	spawnPart.Name = "SpawnLocation"
+	spawnPart.Size = Vector3.new(16, 1, 16)
+	spawnPart.CFrame = CFrame.new(playerSpawn.Position.X, 0.9, playerSpawn.Position.Z)
+	spawnPart.Anchored = true
+	spawnPart.Neutral = true
+	spawnPart.Parent = parent
 
 	return {
 		spawns = spawns,

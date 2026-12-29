@@ -25,9 +25,10 @@ OUT.mkdir(parents=True, exist_ok=True)
 
 problems = verify_against_config(str(pathlib.Path(__file__).parent.parent / "src/shared/CartConfig.luau"))
 if problems:
-    print("WARNING — rig_def has drifted from CartConfig.luau:")
+    print("ERROR — rig_def has drifted from CartConfig.luau (failing the build):")
     for p in problems:
         print("   ", p)
+    sys.exit(1)
 else:
     print("rig_def verified against CartConfig.luau")
 

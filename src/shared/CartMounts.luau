@@ -4,7 +4,7 @@
 	The "we can bolt stuff on later" layer.
 
 	Rig ships with these mount points on the chassis:
-		Mount_Handle, Mount_Front, Mount_Left, Mount_Right, Mount_Top
+		Mount_Handle, Mount_Front, Mount_Left, Mount_Right, Mount_Top, Mount_Belt
 
 	Attach a part or a whole model to one of them and it becomes part of the cart
 	rigid body, without touching CartRig or the physics.
@@ -20,12 +20,19 @@ local function getChassis(cart: Model): BasePart?
 	return cart.PrimaryPart or cart:FindFirstChild("Chassis")
 end
 
+local function normalizedMountName(mountName: string): string
+	if string.sub(mountName, 1, 6) == "Mount_" then
+		return mountName
+	end
+	return "Mount_" .. mountName
+end
+
 function CartMounts.getMount(cart: Model, mountName: string): Attachment?
 	local chassis = getChassis(cart)
 	if not chassis then
 		return nil
 	end
-	local att = chassis:FindFirstChild("Mount_" .. mountName)
+	local att = chassis:FindFirstChild(normalizedMountName(mountName))
 	return (att and att:IsA("Attachment")) and att or nil
 end
 
@@ -34,7 +41,7 @@ function CartMounts.addMount(cart: Model, mountName: string, localCF: CFrame): A
 	if not chassis then
 		return nil
 	end
-	local name = if string.sub(mountName, 1, 6) == "Mount_" then mountName else "Mount_" .. mountName
+	local name = normalizedMountName(mountName)
 	local existing = chassis:FindFirstChild(name)
 	if existing then
 		return existing :: Attachment
@@ -73,10 +80,10 @@ function CartMounts.attach(cart: Model, mountName: string, thing: Instance, offs
 	if thing:IsA("BasePart") then
 		thing.CFrame = target * thing.CFrame.Rotation
 		weldPart(thing, chassis)
-		thing.Name = "Mounted_" .. mountName
+		thing.Name = "Mounted_" .. normalizedMountName(mountName)
 		thing.Parent = cart
 	elseif thing:IsA("Model") then
-		thing.Name = "Mounted_" .. mountName
+		thing.Name = "Mounted_" .. normalizedMountName(mountName)
 		local pivot = thing:GetPivot()
 		thing:PivotTo(target * pivot.Rotation)
 		for _, d in ipairs(thing:GetDescendants()) do
@@ -101,13 +108,15 @@ function CartMounts.clear(cart: Model, mountName: string)
 	if not mount then
 		return
 	end
+	local destroyed = 0
 	for _, child in ipairs(cart:GetChildren()) do
-		if (child:IsA("BasePart") or child:IsA("Model")) and child.Name == "Mounted_" .. mountName then
+		if (child:IsA("BasePart") or child:IsA("Model")) and child.Name == "Mounted_" .. normalizedMountName(mountName) then
 			child:Destroy()
+			destroyed = destroyed + 1
 		end
 	end
-	local count = (cart:GetAttribute("MountCount") or 1) :: number
-	cart:SetAttribute("MountCount", math.max(count - 1, 0))
+	local count = (cart:GetAttribute("MountCount") or 0) :: number
+	cart:SetAttribute("MountCount", math.max(count - destroyed, 0))
 end
 
 return CartMounts

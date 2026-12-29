@@ -1,6 +1,6 @@
 --!nonstrict
 --[[
-	CartConfig  (v0.3)
+	CartConfig
 	Every tunable number for the cart game lives here. Nothing else in the
 	project hard-codes a magic value.
 
@@ -13,10 +13,10 @@
 
 local CartConfig = {}
 
-CartConfig.Version = "0.6.3"
+CartConfig.Version = "0.6.4"
 
--- Flip to true to show the tuning HUD (F3 toggles it in game).
-CartConfig.Debug = true
+-- Show the tuning HUD on join (F3 toggles it in game). Keep false for players.
+CartConfig.Debug = false
 
 CartConfig.Features = {
 	Scoring = true,
@@ -206,9 +206,7 @@ CartConfig.Upgrades = {
 		HeatRate = 34, -- heat/second while firing
 		CoolRate = 24, -- heat/second while off
 		OverheatCooldown = 1.8, -- seconds locked out after overheatin
-		MinHeatToFire = 4,
-		FlameLength = 3.2,
-	},
+			},
 
 	-- Second upgrade: side thrusters on Mount_Left + Mount_Right that push the
 	-- tail out while you're already sliding. Rewards committed drifts.
@@ -255,8 +253,6 @@ CartConfig.Coupling = {
 	-- The humanoid is NOT allowed to drive the cart: it walks into the coupling
 	-- spring, and a humanoid that always walks means a cart that never stops.
 	-- The run animation is played manually instead (see CharacterCoupling).
-	PushHumanoidDrive = false, -- (unused now: the humanoid is PlatformStand)
-	PushWalkSpeed = 20,
 	PushMaxForce = 260000,
 
 	HangResponsiveness = 11, -- looser on purpose: he trails ~1.6 studs when towed
@@ -264,6 +260,16 @@ CartConfig.Coupling = {
 	HangMaxForce = 150000,
 	HangPitchBack = math.rad(58),
 	HangRollSwing = 0.55,
+
+	OrientationMaxTorque = 400000,
+	-- Watchdog: release the coupling if the cart outruns the character by this much.
+	StuckDistance = 14, -- studs behind the grip
+	StuckSpeed = 18, -- studs/s the cart must be doing
+	StuckTime = 1.5, -- seconds beyond the grip before releasing
+	-- Procedural lean/roll while pushing (see CharacterCoupling:_step).
+	PushLeanMax = 0.20,
+	PushRollGain = 0.30,
+	PushRollMax = 0.22,
 
 	-- Animations. Leave "" and the script falls back to Roblox's defaults.
 	Animations = {
@@ -348,7 +354,7 @@ CartConfig.Audio = {
 -- ─────────────────────────────────────────────────────────────────────────────
 CartConfig.Arena = {
 	-- false = use the ramps already in the place file (default)
-	-- true  = generate the full 560x560 test playground around the origin
+	-- true  = generate the full Size x Size test playground around the origin
 	BuildArena = false,
 	Size = 1024,
 }

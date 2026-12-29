@@ -13,6 +13,56 @@ All notable changes to CartGame, newest first. The authoritative version string 
   `.build/`, `docs/renders/`, `__pycache__/` etc. were never in effect), and created
   `docs/renders/` for generated renders.
 
+## v0.6.4 — bugfix pass (mounts, resets, touch, coupling, honest CI)
+
+- **Upgrades attach again.** `CartMounts.getMount` prepended `Mount_` to names that
+  already had it, so the afterburner/thruster geometry never mounted (forces and
+  flames worked, the parts were invisible). Mount names are now normalized in one
+  place, `clear()` counts what it destroys, and `tools/static_checks.py` fails CI
+  if an attach target doesn't resolve to a real mount.
+- **Resets no longer sink the cart.** Server spawn/fall/authority resets and the
+  client R-reset placed the chassis at unscaled `RideHeight` (0.62 instead of
+  0.93 at Scale 1.5). All reset paths now scale the ride height; the client also
+  resets to the player's own `SpawnSlot` (server now allocates the lowest free
+  pad instead of `UserId % 6` collisions) instead of always pad #1.
+- **Loop-the-loop ground detection.** `probeGround` tested surface normals
+  against world-up, rejecting the loop's upper half entirely. It now tests
+  against the cart's current up, so the top of the loop counts as ground.
+- **Touch joystick released properly.** The steering stick was never cleared on
+  finger-up, so the last deflection steered forever; it now releases, zeroes,
+  and recentres (and answers mouse drags in the Studio emulator like the buttons).
+- **Coupling release is sticky and restorative.** A watchdog-released player is
+  no longer re-grabbed on the next phase flip, animations stop, and `AutoRotate`
+  plus the player's original `WalkSpeed` are restored (previously only a
+  hardcoded 16). Binding is cancellation-safe if the cart is swapped mid-load,
+  and the `Died` connection is tracked/disconnected. Stuck limits, torque and
+  lean constants moved into `CartConfig.Coupling`.
+- **Anti-cheat stops flagging honest resets.** Authorised teleports (spawn pads,
+  resets) are recognised and recorded; strikes decay after 10 quiet seconds
+  instead of per-sample; per-cart tables are cleaned up on leave (as is upgrade
+  state, whose `forget()` previously had no callers).
+- **Audio no longer rebinds every second** when a sound fails to load: rebinding
+  is keyed on the cart identity, not on a sound's `Parent`.
+- **VFX anchors moved off the spinning wheels** onto the chassis at the rear
+  caster positions; `CartVFX.build` is idempotent; smoke/flame colour sequences
+  are rebuilt only when their value bucket changes; distant carts (>400 studs)
+  skip per-frame VFX/wheels updates. Typing in chat no longer drives the cart.
+- **Drive state** now travels through a shared `DriveState` module (the `_G`
+  mirror remains for debugging). Holding drift in a straight line no longer scores.
+- **Honest checks:** `sim_check.py`/`coupling_check.py` exit non-zero on failure
+  (CI could previously not go red), parse all tunables from `CartConfig.luau`
+  instead of hand-copied dicts, model brake/reverse/steering-reversal, and the
+  coupling "brake" scenario now actually brakes from speed with the real brake
+  model. `make_renders.py` fails on config drift, `verify_place.py` fails when
+  `luau-compile` is unavailable (opt out with `VERIFY_SKIP_COMPILE=1`) and takes
+  its loop expectations from `arena_def.py`. CI now fails if the committed
+  `CartGame.rbxlx` is stale relative to `src/`, installs from `requirements.txt`,
+  and runs `static_checks.py`. `build_place.py` is import-safe with a clear
+  missing-Rojo error. `rojo serve` project settings now match the built place.
+- `CartConfig.Debug` now defaults to `false` (no debug HUD for players); dead
+  tunables (`MinHeatToFire`, `FlameLength`, `PushHumanoidDrive`, `PushWalkSpeed`)
+  removed.
+
 ## v0.6.3 — no binaries, full handover
 
 - **No images in the repository.** The 13 renders and the two concept images are gone; the
