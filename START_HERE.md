@@ -4,8 +4,9 @@ The files are organised into folders (`src/`, `tools/`, `.github/workflows/`, `d
 see [Repository layout](#repository-layout) below. The game itself still plays from the single
 `CartGame.rbxlx` at the repository root.
 
-It contains a complete Roblox game project: a voxel shopping cart with drift physics, an
-upgrade system, VFX, scoring, and a character who rides along behind it.
+It contains a complete Roblox game project: a voxel shopping cart with drift physics,
+cosmetic accessories, speed/contact-driven VFX, scoring, and a character who physically
+pushes and steers it with two hand contacts.
 
 ---
 
@@ -24,10 +25,9 @@ built from, plus the notes.
 
 Read in this order:
 
-1. **`AGENTS.md`** — everything: what the game is, the 9 golden rules (the invariants that keep
-   the cart drivable, each with the version in which breaking it caused a bug), the runtime
-   architecture, the numbers that matter, a file-by-file map, recipes for common changes, and
-   the list of approaches that were already tried and rejected.
+1. **`AGENTS.md`** — everything: what the game is, the golden rules (the invariants that keep
+   the cart drivable), the runtime architecture, the numbers that matter, a file-by-file map,
+   and recipes for common changes.
 2. **`src/shared/CartConfig.luau`** — every tunable number in the project lives in this one file.
 3. **`README.md`** — the human-facing overview (features, controls, how it drives).
 4. **`CHANGELOG.md`** — why the current values are what they are.
@@ -62,14 +62,15 @@ from `.github/workflows/`.
 
 ```bash
 pip install numpy matplotlib pillow
-python3 tools/sim_check.py         # 15 assertions on the drive model
-python3 tools/coupling_check.py    # does the pusher stay on the cart?
+python3 tools/sim_check.py         # 14 assertions on the avatar-driven model
+python3 tools/coupling_check.py    # do the two hand contacts stay engaged?
+python3 tools/static_checks.py     # mounts, config, drive and replication invariants
 python3 tools/build_place.py       # rebuilds CartGame.rbxlx (needs `rojo` on PATH)
 python3 tools/verify_place.py      # parses + compiles the whole place
 ```
 
-Green = `RESULT: all good`, `verdict: the body stays on the handle`,
-`OK -> CartGame.rbxlx (~247 KB)`, `all checks passed`.
+Green = `RESULT: all good`, `verdict: the hands stay on the handle`,
+`OK -> CartGame.rbxlx`, `all checks passed`.
 
 There are **no images** in this repository. Renders are generated on demand by
 `tools/make_ui_shot.py` + `tools/make_renders.py` into `docs/renders/`.
@@ -80,7 +81,7 @@ There are **no images** in this repository. Renders are generated on demand by
 
 | | |
 |---|---|
-| Version | 0.7.0 (`CartConfig.Version`) |
-| Place contents | 231 parts, 17 scripts, 5 folders, ~433 KB |
+| Version | 0.8.0 (`CartConfig.Version`) |
+| Place contents | 231 parts, 17 scripts, 5 folders, ~438 KB |
 | Engine | Roblox / Luau, `--!nonstrict`, R15 · R6 · Rthro |
 | License | MIT |

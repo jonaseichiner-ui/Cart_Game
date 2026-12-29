@@ -105,17 +105,17 @@ function ArenaBuilder.build(parent: Instance): any
 			Color3.fromRGB(48, 51, 57), Enum.Material.Concrete, false)
 	end
 
-	-- ── Line 1: kicker + landing (tune your drift here) ─────────────────────
-	ArenaBuilder.ramp(parent, "Kicker1", Vector3.new(0, 0, 8), 0, 12, 18, 26)
-	ArenaBuilder.ramp(parent, "Kicker1_Landing", Vector3.new(0, 0, -58), 180, 14, 22, 24)
-
-	-- ── Line 2: the big send ────────────────────────────────────────────────
-	ArenaBuilder.ramp(parent, "BigRamp", Vector3.new(-70, 0, -10), 0, 18, 24, 46)
-	ArenaBuilder.ramp(parent, "BigRamp_Landing", Vector3.new(-70, 0, -150), 180, 16, 26, 34)
+	-- ── Two widely separated launch lanes ───────────────────────────────────
+	-- Match tools/arena_def.py: centers at -55/+55 give an 89.5-stud clear
+	-- edge gap. Landings use the same X coordinates so each lane stays aligned.
+	ArenaBuilder.ramp(parent, "BigRamp", Vector3.new(-55, 0, 24), 0, 22, 26, 52)
+	ArenaBuilder.ramp(parent, "BigRamp_Landing", Vector3.new(-55, 0, -88), 180, 20, 26, 45)
+	ArenaBuilder.ramp(parent, "SmallRamp", Vector3.new(55, 0, 24), 0, 15, 15, 28)
+	ArenaBuilder.ramp(parent, "SmallRamp_Landing", Vector3.new(55, 0, -48), 180, 15, 15, 24)
 
 	-- ── Line 3: bump run (tests downforce + landing dust) ───────────────────
 	for i = 1, 4 do
-		ArenaBuilder.ramp(parent, "Bump" .. i, Vector3.new(70, 0, 4 + i * -16), 0, 7, 20, 12)
+		ArenaBuilder.ramp(parent, "Bump" .. i, Vector3.new(100, 0, 4 + i * -16), 0, 7, 20, 12)
 	end
 
 	-- ── Line 4: banked sweeper at the far end ───────────────────────────────

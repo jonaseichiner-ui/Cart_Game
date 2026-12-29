@@ -180,41 +180,6 @@ meterFill.BackgroundColor3 = ACCENT
 meterFill.BorderSizePixel = 0
 meterFill.Parent = meterBg
 
--- ── Boost heat bar ──────────────────────────────────────────────────────────
-local heatBg = Instance.new("Frame")
-heatBg.Name = "HeatMeterBg"
-heatBg.AnchorPoint = Vector2.new(0.5, 0)
-heatBg.Position = UDim2.new(0.5, 0, 0, 134)
-heatBg.Size = UDim2.new(0, 240, 0, 6)
-heatBg.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-heatBg.BackgroundTransparency = 0.55
-heatBg.BorderSizePixel = 0
-heatBg.Visible = false
-heatBg.Parent = gui
-local heatCorner = Instance.new("UICorner")
-heatCorner.CornerRadius = UDim.new(1, 0)
-heatCorner.Parent = heatBg
-
-local heatFill = Instance.new("Frame")
-heatFill.Name = "Fill"
-heatFill.Size = UDim2.new(0, 0, 1, 0)
-heatFill.BackgroundColor3 = Color3.fromRGB(80, 190, 255)
-heatFill.BorderSizePixel = 0
-heatFill.Parent = heatBg
-
-local boostLabel = Instance.new("TextLabel")
-boostLabel.Name = "BoostLabel"
-boostLabel.AnchorPoint = Vector2.new(0.5, 0)
-boostLabel.Position = UDim2.new(0.5, 0, 0, 142)
-boostLabel.Size = UDim2.new(0, 240, 0, 16)
-boostLabel.BackgroundTransparency = 1
-boostLabel.Font = Enum.Font.GothamBold
-boostLabel.TextSize = 12
-boostLabel.TextColor3 = Color3.fromRGB(80, 190, 255)
-boostLabel.Text = ""
-boostLabel.Visible = false
-boostLabel.Parent = gui
-
 -- ── Popups ───────────────────────────────────────────────────────────────────
 local popupLayer = Instance.new("Frame")
 popupLayer.Name = "Popups"
@@ -260,18 +225,15 @@ hint.Font = Enum.Font.GothamMedium
 hint.TextSize = 15
 hint.TextColor3 = DIM
 hint.TextXAlignment = Enum.TextXAlignment.Left
-hint.Text = "W push  ·  A D steer  ·  SHIFT drift  ·  E boost  ·  R reset  ·  G theme  ·  T shake  ·  M mute"
+hint.Text = "W push  ·  A D steer  ·  SHIFT drift  ·  R reset  ·  G theme  ·  T shake  ·  M mute"
 hint.Parent = gui
 
 -- ── session toggles: T camera shake, G cart theme (v0.7) ───────────────────
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 local metaRemoteHud = nil
-task.spawn(function()
-	metaRemoteHud = ReplicatedStorage:WaitForChild("CartMeta", 15)
-end)
 
-local THEME_CYCLE = { "Neon", "MallCop", "Classic" }
+local themeRevisions = {}
 local function applyThemeLocal(cart, themeName)
 	local palettes = CartConfig.Rig.Themes or {}
 	local current = cart:GetAttribute("Theme") or "Classic"
@@ -282,16 +244,66 @@ local function applyThemeLocal(cart, themeName)
 	end
 	for _, d in ipairs(cart:GetDescendants()) do
 		if d:IsA("BasePart") then
-			for key, sourceColor in pairs(source) do
-				if d.Color == sourceColor and target[key] then
-					d.Color = target[key]
+			local paletteKey = nil
+			for key, color in pairs(source) do
+				if d.Color == color then
+					paletteKey = key
 					break
 				end
 			end
+			if not paletteKey then
+				-- The attribute can lag a rapid local theme change. Recognize
+				-- the actual old palette instead of leaving parts half-recolored.
+				for _name, palette in pairs(palettes) do
+					for key, color in pairs(palette) do
+						if d.Color == color then
+							paletteKey = key
+							break
+						end
+					end
+					if paletteKey then
+						break
+					end
+				end
+			end
+			if paletteKey and target[paletteKey] then
+				d.Color = target[paletteKey]
+			end
 		end
 	end
-	cart:SetAttribute("Theme", themeName)
+	-- Theme is server-authoritative; the server's attribute replicates separately.
 end
+
+task.spawn(function()
+	metaRemoteHud = ReplicatedStorage:WaitForChild("CartMeta", 15)
+	if not metaRemoteHud then
+		return
+	end
+	metaRemoteHud.OnClientEvent:Connect(function(payload)
+		if type(payload) ~= "table" or payload.kind ~= "themeApplied"
+			or type(payload.ownerUserId) ~= "number" or type(payload.theme) ~= "string"
+			or type(payload.revision) ~= "number" then
+			return
+		end
+		local ownerId = payload.ownerUserId
+		local revision = payload.revision
+		if revision <= (themeRevisions[ownerId] or 0) then
+			return
+		end
+		local carts = workspace:FindFirstChild("Carts")
+		if not carts then
+			return
+		end
+		for _, cart in ipairs(carts:GetChildren()) do
+			if cart:IsA("Model") and cart:GetAttribute("OwnerUserId") == ownerId then
+				themeRevisions[ownerId] = revision
+				applyThemeLocal(cart, payload.theme)
+				spawnPopup("THEME " .. string.upper(payload.theme))
+				break
+			end
+		end
+	end)
+end)
 
 UserInputService.InputBegan:Connect(function(inputObj, processed)
 	if processed then
@@ -305,18 +317,9 @@ UserInputService.InputBegan:Connect(function(inputObj, processed)
 		end
 	elseif inputObj.KeyCode == CartConfig.Features.ThemeKey then
 		if d and d.cart then
-			local current = d.cart:GetAttribute("Theme") or "Classic"
-			local idx = 0
-			for i, name in ipairs(THEME_CYCLE) do
-				if name == current then
-					idx = i
-				end
-			end
-			local nextTheme = THEME_CYCLE[(idx % #THEME_CYCLE) + 1]
-			applyThemeLocal(d.cart, nextTheme)
-			spawnPopup("THEME " .. string.upper(nextTheme))
-			if metaRemoteHud then
-				metaRemoteHud:FireServer({ kind = "theme", theme = nextTheme })
+			local remote = metaRemoteHud or ReplicatedStorage:FindFirstChild("CartMeta")
+			if remote then
+				remote:FireServer({ kind = "themeCycle" })
 			end
 		end
 	end
@@ -386,30 +389,6 @@ RunService.RenderStepped:Connect(function(dt)
 	meterFill.Size = UDim2.new(fill, 0, 1, 0)
 	meterFill.BackgroundColor3 = ACCENT:Lerp(Color3.fromRGB(255, 236, 120), fill)
 	meterBg.Visible = true
-
-	-- boost heat
-	if d.hasBoost then
-		heatBg.Visible = true
-		boostLabel.Visible = true
-		local heat = math.clamp((d.heat or 0) / 100, 0, 1)
-		heatFill.Size = UDim2.new(heat, 0, 1, 0)
-		if d.overheated then
-			heatFill.BackgroundColor3 = Color3.fromRGB(255, 70, 70)
-			boostLabel.Text = "OVERHEAT"
-			boostLabel.TextColor3 = Color3.fromRGB(255, 90, 90)
-		elseif d.boosting then
-			heatFill.BackgroundColor3 = Color3.fromRGB(255, 220, 120)
-			boostLabel.Text = "AFTERBURNER"
-			boostLabel.TextColor3 = Color3.fromRGB(255, 220, 120)
-		else
-			heatFill.BackgroundColor3 = Color3.fromRGB(80, 190, 255):Lerp(Color3.fromRGB(255, 130, 60), heat)
-			boostLabel.Text = "BOOST READY"
-			boostLabel.TextColor3 = Color3.fromRGB(120, 150, 180)
-		end
-	else
-		heatBg.Visible = false
-		boostLabel.Visible = false
-	end
 
 	-- popups
 	if d.popup and d.popup.id ~= lastPopupId then

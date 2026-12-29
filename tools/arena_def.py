@@ -5,8 +5,8 @@ Consumed by:
   * tools/build_place.py   -> models/*.model.json -> rojo build -> CartGame.rbxlx
   * tools/make_renders.py  -> renders/arena_*.png
 
-The level is deliberately tiny: one big baseplate, two ramps side by side, and
-one loop-the-loop. Nothing else.
+The committed level contains one big baseplate, two separated launch ramps and
+landings, a loop-the-loop, gameplay zones, and voxel storefront/perimeter dressing.
 
 RAMP CONVENTION
   A ramp is its LOW EDGE (ground level) + a travel yaw + a pitch. The slab runs
@@ -60,8 +60,10 @@ LOOP_PHI1 = 357.0     # smaller = the entry lip gets closer to 0 studs
 
 # ── the two ramps ───────────────────────────────────────────────────────────
 RAMP_Z = 24.0         # both low edges start on this line
-BIG = dict(x=-19.0, pitch=22, width=26, length=52)
-SMALL = dict(x=17.0, pitch=15, width=15, length=28)
+# Keep a wide, readable gap between the two launch lanes. At these centers the
+# clear edge gap is 89.5 studs (110 - 26/2 - 15/2), rather than the old 15.5.
+BIG = dict(x=-55.0, pitch=22, width=26, length=52)
+SMALL = dict(x=55.0, pitch=15, width=15, length=28)
 
 
 def ramp(low, yaw_deg, pitch_deg, width, length, thickness=1.2):
