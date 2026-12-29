@@ -1,7 +1,8 @@
 # START HERE
 
-This archive is **flat on purpose** — every file sits at the top level, no folders, so it can
-be uploaded from a phone in one go.
+The files are organised into folders (`src/`, `tools/`, `.github/workflows/`, `docs/`) —
+see [Repository layout](#repository-layout) below. The game itself still plays from the single
+`CartGame.rbxlx` at the repository root.
 
 It contains a complete Roblox game project: a voxel shopping cart with drift physics, an
 upgrade system, VFX, scoring, and a character who rides along behind it.
@@ -37,27 +38,27 @@ claiming anything works (see below).
 
 ---
 
-## Restoring the folder tree
+## Repository layout
 
-The project expects this layout. Copy the files back into these paths — it takes a minute and
-nothing breaks if you skip it, because the place is already built.
+The project is organised into the standard Rojo shape below. Folder names matter: the
+Python tools locate the source tree relative to themselves (`tools/` → repo root → `src/`),
+Rojo maps `src/{shared,server,client}` in `default.project.json`, and GitHub only runs CI
+from `.github/workflows/`.
 
 | File | Belongs in |
 |---|---|
 | `CartGame.rbxlx` | root |
-| `AGENTS.md` · `README.md` · `CHANGELOG.md` · `LICENSE` · `.gitignore` · `default.project.json` | root |
+| `AGENTS.md` · `README.md` · `START_HERE.md` · `CHANGELOG.md` · `LICENSE` · `.gitignore` · `default.project.json` | root |
 | `CartConfig.luau` · `CartRig.luau` · `CartWheels.luau` · `CartUpgrades.luau` · `CartVFX.luau` · `CartMounts.luau` · `InputRelay.luau` | `src/shared/` |
 | `CartServer.server.luau` · `ArenaBuilder.luau` | `src/server/` |
 | `CartDrive.client.luau` · `CharacterCoupling.luau` · `CartVFXClient.client.luau` · `CartAudio.client.luau` · `ScoreHud.client.luau` · `DebugHud.client.luau` · `TouchControls.client.luau` | `src/client/` |
 | `rig_def.py` · `arena_def.py` · `geom.py` · `make_renders.py` · `make_ui_shot.py` · `sim_check.py` · `coupling_check.py` · `build_place.py` · `verify_place.py` | `tools/` |
 | `ci.yml` | `.github/workflows/` |
-
-*(Folder names matter for the Python tools: they locate the source tree relative to
-themselves. They are not needed to play.)*
+| generated renders (git-ignored, created on demand) | `docs/renders/` |
 
 ---
 
-## Verifying / rebuilding (after restoring the tree)
+## Verifying / rebuilding
 
 ```bash
 pip install numpy matplotlib pillow
@@ -70,7 +71,7 @@ python3 tools/verify_place.py      # parses + compiles the whole place
 Green = `RESULT: all good`, `verdict: the body stays on the handle`,
 `OK -> CartGame.rbxlx (~247 KB)`, `all checks passed`.
 
-There are **no images** in this archive. Renders are generated on demand by
+There are **no images** in this repository. Renders are generated on demand by
 `tools/make_ui_shot.py` + `tools/make_renders.py` into `docs/renders/`.
 
 ---

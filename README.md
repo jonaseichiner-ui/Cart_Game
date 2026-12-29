@@ -79,7 +79,10 @@ a mouse click so you can test it in Studio's device emulator.
 │                           ScoreHud, DebugHud, TouchControls
 ├── tools/                  Python: place builder, two physics sims, two verifiers,
 │                           software renderer, arena generator, UI shot
+├── docs/renders/           generated renders (git-ignored, created on demand)
+├── .github/workflows/      ci.yml — the sim + build/verify checks
 ├── AGENTS.md               full handover: architecture, invariants, numbers, file map
+├── START_HERE.md           where to begin, and the layout at a glance
 ├── CHANGELOG.md
 └── LICENSE
 ```
